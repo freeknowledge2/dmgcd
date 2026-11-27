@@ -80,6 +80,18 @@ def test_custom_status_in_report(tmp_path: Path) -> None:
     assert report["status"] == "MISMATCH"
 
 
+def test_report_dir_fallback_chain(tmp_path: Path) -> None:
+    @errors.cli_entry(("out", "tiles"), command="chain")
+    def main(argv: list[str]) -> None:
+        return None
+
+    tiles, out = tmp_path / "tiles", tmp_path / "out"
+    assert main(["--tiles", str(tiles)]) == 0
+    assert (tiles / "report_chain.json").is_file()
+    assert main(["--tiles", str(tiles), "--out", str(out)]) == 0
+    assert (out / "report_chain.json").is_file()
+
+
 def test_json_sanitize() -> None:
     import numpy as np
 

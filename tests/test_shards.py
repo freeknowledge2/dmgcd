@@ -111,6 +111,44 @@ def test_reader_is_picklable_without_handles(tmp_path: Path) -> None:
     r2.close_all()
 
 
+def test_time_based_rotation(tmp_path: Path) -> None:
+    w = ShardWriter(tmp_path / "train", "tiles", 10**9, max_open_seconds=0.0)
+    recs = [w.add(f"m{i}", b"x") for i in range(3)]
+    w.close()
+    assert [r[0] for r in recs] == ["train/tiles_0000.zip", "train/tiles_0001.zip", "train/tiles_0002.zip"]
+    with pytest.raises(ValueError):
+        ShardWriter(tmp_path / "t2", "tiles", 10, max_open_seconds=-1.0)
+
+
+def test_reads_kaggle_extracted_layout(tmp_path: Path) -> None:
+    """Kaggle unpacks train/tiles_0000.zip into train/tiles_0000/ when a dataset is created."""
+    data = {"pre/a.png": b"AAA", "post/a.png": b"BB", "mask/a.png": b"C"}
+    with ShardWriter(tmp_path / "train", "tiles", 10**9) as w:
+        recs = [w.add(k, v) for k, v in data.items()]
+    sid = recs[0][0]
+    zpath = tmp_path / sid
+    with zipfile.ZipFile(zpath) as zf:
+        zf.extractall(zpath.with_suffix(""))
+    zip_reader = ShardReader(tmp_path)
+    assert zip_reader.layout(sid) == "zip"  # the archive wins while it exists
+    zip_reader.close_all()
+    zpath.unlink()
+    reader = ShardReader(tmp_path)
+    assert reader.layout(sid) == "dir"
+    for member, payload in data.items():
+        assert reader.read(sid, member) == payload
+    assert reader.members(sid) == sorted(data)
+    assert reader.verify([sid]) == []
+    with pytest.raises(DataIntegrityError, match="not found in extracted shard"):
+        reader.read(sid, "pre/missing.png")
+    with pytest.raises(DataIntegrityError, match="escapes"):
+        reader.read(sid, "../outside.png")
+    with pytest.raises(DataIntegrityError, match="neither the archive"):
+        reader.read("train/tiles_0042.zip", "pre/a.png")
+    r2 = pickle.loads(pickle.dumps(reader))
+    assert r2.read(sid, "post/a.png") == b"BB"
+
+
 def test_corrupt_shard_raises_data_integrity(tmp_path: Path) -> None:
     payload = b"A" * 5000
     with ShardWriter(tmp_path / "train", "tiles", 10**9) as w:

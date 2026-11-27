@@ -18,7 +18,8 @@
 6. Pre PNG (or JPEG q95 4:4:4), post PNG, mask PNG -> shards ``<split>/tiles_<k>.zip``.
 7. Disk guard: after 100 pairs the total size is estimated; above ``disk_budget_gb`` the run restarts
    once with ``jpeg95`` (if ``auto_codec_fallback`` and codec png), otherwise DiskBudgetError (exit 5).
-8. Resume: ``tiling_progress.jsonl`` gets one record per raw image when its shard is finalised;
+8. Resume: ``tiling_progress.jsonl`` gets one record per raw image when its shard is finalised (shards
+   rotate at ``shard_target_gb`` or after ``SHARD_MAX_OPEN_S`` seconds, whichever comes first);
    ``--resume`` skips those, deletes unfinished ``.tmp`` shards and unreferenced shards.
 9. Normalisation statistics from TRAIN tiles only (Welford, <= 2000 tiles sampled with ``split_seed``).
 10. ``manifest_tiles.parquet``, ``stats.json``, ``tiling_report.json`` (status COMPLETED | PARTIAL).
@@ -85,6 +86,7 @@ MAX_CORNER_SHIFT_PX = 0.1
 STATS_MAX_TILES = 2000
 PREFETCH = 4
 PROGRESS_EVERY = 200
+SHARD_MAX_OPEN_S = 600.0  # resume points at most 10 min apart (AGENTS.md: checkpoint every <= 15 min)
 _ARTIFACTS = ("tiling_progress.jsonl", "tiling_state.json", "manifest_tiles.parquet", "stats.json", "tiling_report.json", "excluded.csv")
 
 
@@ -626,7 +628,10 @@ class TilingRun:
         def writer(split: str) -> ShardWriter:
             if split not in writers:
                 d = self._split_dir(split)
-                writers[split] = ShardWriter(d, "tiles", target_bytes, root=self.out, on_close=on_close, before_open=before_open_for(d))
+                writers[split] = ShardWriter(
+                    d, "tiles", target_bytes, root=self.out, on_close=on_close, before_open=before_open_for(d),
+                    max_open_seconds=SHARD_MAX_OPEN_S,
+                )
             return writers[split]
 
         checked = done_pairs >= ESTIMATE_AFTER_PAIRS

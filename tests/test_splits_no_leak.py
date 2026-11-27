@@ -254,34 +254,73 @@ def test_pipeline_on_synthetic_data_passes_all_checks(tmp_path: Path) -> None:
     assert all(r["status"] == "PASS" for r in results)
 
 
-def test_web_mercator_event_with_hawaii_like_post_grid(tmp_path: Path) -> None:
-    """An EPSG:3857 event whose post rasters carry hawaii's pixel-size rounding: no exclusion, 9/9 PASS."""
+_NX = 6
+# (EventSpec of the IID event, expected native EPSG set, expected metric EPSG). Image grids are 6 x 4.
+_CRS_CASES = {
+    # hawaii-like Web Mercator (scale distortion 1/cos(lat) ~ 1.07)
+    "epsg3857": (EventSpec("wildfire", _NX, 4, epsg=3857, origin=(-17440313.358379304, 2378812.859168927), gsd=0.37685996965592494, gap=40.0), {3857}, 32604),
+    # noto-like geographic degrees
+    "epsg4326": (EventSpec("wildfire", _NX, 4, epsg=4326, origin=(136.9108822476368, 37.41502308019448), gsd=3e-6, gap=4.5e-4), {4326}, 32653),
+    # marshall-like NAD83 / UTM 13N (metric, kept as is)
+    "epsg26913": (EventSpec("wildfire", _NX, 4, epsg=26913, origin=(480000.0, 4420000.0), gsd=0.6, gap=40.0), {26913}, 26913),
+    # ukraine-like: the left half of the grid in UTM 36N, the right half re-expressed in UTM 37N
+    "two_zones": (EventSpec("wildfire", _NX, 4, epsg=32636, origin=(833000.0, 5320000.0), gsd=1.0, gap=40.0), {32636, 32637}, None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CRS_CASES))
+def test_leak_checks_and_grid_tolerance_in_non_utm_crs(tmp_path: Path, case: str) -> None:
+    """Per-event metric frames: no exclusions (post carries hawaii's 2.2e-5 pixel-size rounding), val/test
+    tiles exist for the event (assertions 5 and 6 really run) and all nine assertions pass."""
     import json
 
-    gsd = 0.37685996965592494
+    from dmgcd.data.geo import transformer
+
+    spec, native, metric = _CRS_CASES[case]
     events = {
-        "hawk-fire": EventSpec("wildfire", 6, 4, epsg=3857, origin=(-17440313.358379304, 2378812.859168927), gsd=gsd, gap=40.0),
+        "hawk-fire": spec,
         "alpha-quake": EventSpec("earthquake", 4, 3, origin=(500000.0, 5000000.0)),
         "delta-quake": EventSpec("earthquake", 2, 1, origin=(700000.0, 5200000.0)),
         "eps-fire": EventSpec("wildfire", 1, 2, origin=(710000.0, 5200000.0)),
     }
 
     def mutate(kind: str, rid: str, item: dict) -> None:
-        if kind == "post" and rid.startswith("hawk-fire"):
-            a, b, c, d, e, f = item["transform"]
-            item["transform"] = (0.37686827154079405, b, c, d, -0.3768682660537119, f)
+        if not rid.startswith("hawk-fire"):
+            return
+        a, b, c, d, e, f = item["transform"]
+        if case == "two_zones" and (int(rid.rsplit("_", 1)[1]) - 1) % _NX >= _NX // 2:
+            c, f = transformer(32636, 32637).transform(c, f)
+            item["epsg"] = 32637
+        if kind == "post":
+            a, e = a * (1 + 2.2e-5), e * (1 + 2.2e-5)
+        item["transform"] = (a, b, c, d, e, f)
 
     sb = make_synth_bright(tmp_path, events, mutate=mutate)
     run_pipeline(sb)
     report = json.loads((sb.tiles_dir / "tiling_report.json").read_text())
     assert report["status"] == "COMPLETED" and report["pairs_excluded"] == 0
-    hawk_shift = report["max_corner_shift_px"]["per_event"]["hawk-fire"]
-    assert 0.0 < hawk_shift["grid_shift_post_px"] < 0.01 and hawk_shift["grid_shift_pre_px"] == 0.0
+    shift = report["max_corner_shift_px"]["per_event"]["hawk-fire"]
+    assert 0.0 < shift["grid_shift_post_px"] < 0.01 and shift["grid_shift_pre_px"] == 0.0
     inp = load_inputs(sb.meta_dir, sb.tiles_dir)
     hawk = inp.tiles[inp.tiles["event"] == "hawk-fire"]
-    assert set(hawk["crs_epsg"]) == {3857} and set(hawk["metric_epsg"]) == {32604}
+    assert set(hawk["crs_epsg"]) == native
+    assert hawk["metric_epsg"].nunique() == 1
+    if metric is not None:
+        assert set(hawk["metric_epsg"]) == {metric}
     assert {"train", "val_iid", "test_iid"} <= set(hawk["split"])  # spatial assertions 5/6 really exercised
+    assert (hawk["tb_maxx"] - hawk["tb_minx"]).between(5.0, 40.0).all()  # tile footprints are in metres
     assert all(r["status"] == "PASS" for r in run_all_checks(inp))
+
+
+def test_assertion_5_catches_overlap_across_native_crs(tmp_path: Path) -> None:
+    """Two tiles in different native UTM zones that overlap on the ground are caught in the event's metric frame."""
+    inp = _tables(tmp_path)
+    inp.tiles["metric_epsg"] = 32637
+    m = inp.tiles["raw_id"] == "e1_2"
+    inp.tiles.loc[m, ["tb_minx", "tb_maxx"]] = [99.0, 199.0]  # 1 m overlap with the train tile e1_1 (0..100)
+    with pytest.raises(DataLeakError) as ei:
+        assert_no_tile_overlap(inp.tiles)
+    assert ei.value.context["assertion"] == 5
 
 
 @pytest.mark.kaggle

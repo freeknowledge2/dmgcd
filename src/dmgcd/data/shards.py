@@ -11,15 +11,16 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Literal, Sequence
 
 from dmgcd.errors import DataIntegrityError
 from dmgcd.io_utils import replace_with_retry
 
-__all__ = ["ShardRecord", "ShardWriter", "ShardReader", "shard_name"]
+__all__ = ["ShardRecord", "ShardLayout", "ShardWriter", "ShardReader", "shard_name"]
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,8 @@ class ShardWriter:
         root: root for shard ids (default: ``directory.parent``).
         on_close: callback ``(shard_id, records)`` invoked after a shard has been finalised.
         before_open: callback invoked before a new shard is opened (e.g. a free-space check).
+        max_open_seconds: also rotate (before the next batch) once the open shard is this old, so that
+            resume points (finalised shards) are never further apart than this on slow links.
     """
 
     def __init__(
@@ -56,9 +59,14 @@ class ShardWriter:
         root: Path | None = None,
         on_close: Callable[[str, list[ShardRecord]], None] | None = None,
         before_open: Callable[[], None] | None = None,
+        max_open_seconds: float | None = None,
     ) -> None:
         if target_bytes <= 0:
             raise ValueError(f"target_bytes must be > 0, got {target_bytes}")
+        if max_open_seconds is not None and max_open_seconds < 0:
+            raise ValueError(f"max_open_seconds must be >= 0 or None, got {max_open_seconds}")
+        self.max_open_seconds = max_open_seconds
+        self._opened_at = 0.0
         if not re.fullmatch(r"[A-Za-z0-9_\-]+", prefix):
             raise ValueError(f"invalid shard prefix {prefix!r}")
         self.dir = Path(directory)
@@ -101,6 +109,7 @@ class ShardWriter:
         self._next_k += 1
         tmp = self._path.with_name(self._path.name + ".tmp")
         self._zf = zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True)
+        self._opened_at = time.monotonic()
         self._records = []
         self._bytes = 0
         self._names = set()
@@ -136,7 +145,9 @@ class ShardWriter:
         if not items:
             raise ValueError("add_many needs at least one item")
         size = sum(len(d) for _, d in items)
-        if self._zf is not None and self._records and self._bytes + size > self.target_bytes:
+        too_big = self._bytes + size > self.target_bytes
+        too_old = self.max_open_seconds is not None and time.monotonic() - self._opened_at >= self.max_open_seconds
+        if self._zf is not None and self._records and (too_big or too_old):
             self._finalize()
         if self._zf is None:
             self._open_new()
@@ -185,29 +196,69 @@ class ShardWriter:
             self.abort()
 
 
+ShardLayout = Literal["zip", "dir"]
+
+
 class ShardReader:
     """Read members of shards under ``root``; ``ZipFile`` handles are opened lazily per process.
 
-    The cache key contains ``os.getpid()``, so an instance inherited by a forked/spawned DataLoader
-    worker never reuses the parent's file handles. Picklable (handles are not pickled).
+    Two on-disk layouts of the same shard id (e.g. ``train/tiles_0003.zip``) are supported:
+
+    * ``zip`` — the ZIP_STORED archive written by :class:`ShardWriter` (local runs, notebook output);
+    * ``dir`` — the archive extracted to ``train/tiles_0003/`` with members as plain files. Kaggle
+      auto-extracts ``.zip`` files when a dataset is created (verified on ``bright-tiles-512-v1``,
+      2026-11-27: 31 shard archives became 35.7k files), so the mounted dataset only has this layout.
+
+    The zip layout wins when both exist. The cache key contains ``os.getpid()``, so an instance
+    inherited by a forked/spawned DataLoader worker never reuses the parent's file handles. Picklable
+    (handles and resolved layouts are not pickled).
     """
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._handles: dict[tuple[int, str], zipfile.ZipFile] = {}
+        self._layouts: dict[str, tuple[ShardLayout, Path]] = {}
 
     def __getstate__(self) -> dict[str, object]:
-        return {"root": self.root, "_handles": {}}
+        return {"root": self.root}
 
     def __setstate__(self, state: dict[str, object]) -> None:
         self.root = Path(state["root"])  # type: ignore[arg-type]
         self._handles = {}
+        self._layouts = {}
+
+    def _resolve(self, shard: str) -> tuple[ShardLayout, Path]:
+        cached = self._layouts.get(shard)
+        if cached is not None:
+            return cached
+        path = self.root / shard
+        extracted = path.with_suffix("") if path.suffix == ".zip" else path
+        if path.is_file():
+            found: tuple[ShardLayout, Path] = ("zip", path)
+        elif extracted.is_dir():
+            found = ("dir", extracted)
+        else:
+            raise DataIntegrityError(
+                f"shard {shard} not found under {self.root}: neither the archive {path} nor the extracted "
+                f"directory {extracted}/ exists",
+                context={"shard": shard, "root": str(self.root)},
+            )
+        self._layouts[shard] = found
+        return found
+
+    def layout(self, shard: str) -> ShardLayout:
+        """``"zip"`` or ``"dir"`` (Kaggle-extracted) layout of ``shard``.
+
+        Raises:
+            DataIntegrityError: the shard exists in neither layout.
+        """
+        return self._resolve(shard)[0]
 
     def _zip(self, shard: str) -> zipfile.ZipFile:
         key = (os.getpid(), shard)
         zf = self._handles.get(key)
         if zf is None:
-            path = self.root / shard
+            _, path = self._resolve(shard)
             try:
                 zf = zipfile.ZipFile(path, "r")
             except (zipfile.BadZipFile, OSError) as exc:
@@ -215,12 +266,35 @@ class ShardReader:
             self._handles[key] = zf
         return zf
 
+    @staticmethod
+    def _member_path(directory: Path, shard: str, member: str) -> Path:
+        rel = Path(member)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise DataIntegrityError(
+                f"member {member!r} of shard {shard} escapes the shard directory", context={"shard": shard, "member": member}
+            )
+        return directory / rel
+
     def read(self, shard: str, member: str) -> bytes:
-        """Return the bytes of ``member`` in ``shard`` (CRC-checked).
+        """Return the bytes of ``member`` in ``shard`` (CRC-checked in the zip layout).
 
         Raises:
-            DataIntegrityError: shard missing/corrupt, member missing or CRC mismatch.
+            DataIntegrityError: shard missing/corrupt, member missing, unreadable or CRC mismatch.
         """
+        kind, path = self._resolve(shard)
+        if kind == "dir":
+            file = self._member_path(path, shard, member)
+            try:
+                return file.read_bytes()
+            except FileNotFoundError as exc:
+                raise DataIntegrityError(
+                    f"member {member!r} not found in extracted shard {path}", context={"shard": shard, "member": member}
+                ) from exc
+            except OSError as exc:
+                raise DataIntegrityError(
+                    f"cannot read member {member!r} of extracted shard {path}: {exc}",
+                    context={"shard": shard, "member": member},
+                ) from exc
         zf = self._zip(shard)
         try:
             return zf.read(member)
@@ -234,13 +308,22 @@ class ShardReader:
             ) from exc
 
     def members(self, shard: str) -> list[str]:
-        """Member names of ``shard``."""
+        """Member names of ``shard`` (POSIX paths relative to the shard, sorted for the dir layout)."""
+        kind, path = self._resolve(shard)
+        if kind == "dir":
+            return sorted(p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file())
         return self._zip(shard).namelist()
 
     def verify(self, shards: Iterable[str]) -> list[str]:
-        """Run ``testzip`` on each shard; returns ``"shard: member"`` strings of bad members."""
+        """Run ``testzip`` on each zip-layout shard; returns ``"shard: member"`` strings of bad members.
+
+        Extracted (dir-layout) shards carry no archive CRC; their content is validated by decoding
+        and by the array hashes in the manifest (see :mod:`dmgcd.data.verify_tiles`).
+        """
         bad = []
         for s in shards:
+            if self.layout(s) == "dir":
+                continue
             first_bad = self._zip(s).testzip()
             if first_bad is not None:
                 bad.append(f"{s}: {first_bad}")

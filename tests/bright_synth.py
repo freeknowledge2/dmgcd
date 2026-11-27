@@ -173,6 +173,22 @@ def run_pipeline(sb: SynthBright, *, tiling: bool = True, workers: int = 1) -> N
         TilingRun(cfg, sb.meta_dir, sb.tiles_dir).run()
 
 
+def kaggle_extract(tiles_dir: Path) -> int:
+    """Mimic Kaggle dataset creation: every ``*.zip`` under ``tiles_dir`` becomes a same-stem directory.
+
+    Returns:
+        Number of archives extracted (and deleted).
+    """
+    n = 0
+    for zpath in sorted(Path(tiles_dir).rglob("*.zip")):
+        target = zpath.with_suffix("")
+        with zipfile.ZipFile(zpath) as zf:
+            zf.extractall(target)
+        zpath.unlink()
+        n += 1
+    return n
+
+
 def gtiff_member_bytes(arr: np.ndarray) -> bytes:
     """Convenience: GeoTIFF bytes of ``arr`` with a dummy UTM grid (for extra/bad members)."""
     return geotiff_bytes(arr, (1.0, 0.0, 500000.0, 0.0, -1.0, 5000000.0), 32633)

@@ -238,7 +238,7 @@ def _write_report(report_dir: Path, names: Sequence[str], report: dict[str, Any]
 
 
 def cli_entry(
-    report_dir_arg: str = "out",
+    report_dir_arg: str | Sequence[str] = "out",
     *,
     default_report_dir: str = "reports",
     command: str | None = None,
@@ -260,8 +260,9 @@ def cli_entry(
     would otherwise have been 0.
 
     Args:
-        report_dir_arg: name of the CLI option (without ``--``) holding the report directory.
-        default_report_dir: directory used when the option is absent.
+        report_dir_arg: name of the CLI option (without ``--``) holding the report directory, or a
+            sequence of names tried in order (first present wins), e.g. ``("out", "tiles")``.
+        default_report_dir: directory used when none of the options is present.
         command: name used in the report; defaults to the wrapped function's module name.
 
     Returns:
@@ -349,7 +350,9 @@ def cli_entry(
             exit_code = int(report["exit_code"])
             rank = os.environ.get("RANK")
             if rank in (None, "", "0"):
-                report_dir = Path(_extract_arg(args, report_dir_arg) or default_report_dir)
+                names = [report_dir_arg] if isinstance(report_dir_arg, str) else list(report_dir_arg)
+                found = next((v for v in (_extract_arg(args, n) for n in names) if v), None)
+                report_dir = Path(found or default_report_dir)
                 try:
                     _write_report(
                         report_dir,

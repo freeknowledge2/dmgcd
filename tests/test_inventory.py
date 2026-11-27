@@ -108,6 +108,29 @@ def test_repo_configs_load(repo_root: Path) -> None:
     assert local.hf_revision == full.hf_revision != "main"
 
 
+def test_inventory_compares_with_expected_facts(tmp_path: Path, repo_root: Path) -> None:
+    from dmgcd.data.bright_preflight import BrightExpectations
+    from dmgcd.data.inventory import default_expectations
+
+    sb = make_synth_bright(tmp_path)
+    cfg = load_bright_config(sb.config_path)
+    per_event = {"alpha-quake": 16, "beta-quake": 9, "gamma-fire": 9, "delta-quake": 4, "eps-fire": 4, "zeta-war": 4}
+    good = BrightExpectations(repo_id=cfg.hf_repo, n_events=6, n_triplets=46, events=sorted(per_event), per_event_triplets=per_event)
+    report = run_inventory(cfg, sb.meta_dir, workers=1, expectations=good)
+    assert report["expectations"]["mismatches"] == [] and report["status"] == "OK"
+    assert report["mask_shapes"] == {f"{SIZE}x{SIZE}": 46} and report["mask_dtypes"] == {"uint8": 46}
+    bad = BrightExpectations(
+        repo_id=cfg.hf_repo, n_events=6, n_triplets=47, events=sorted(per_event), per_event_triplets={**per_event, "alpha-quake": 17}
+    )
+    with pytest.raises(DataIntegrityError) as ei:
+        run_inventory(cfg, sb.meta_dir, workers=1, expectations=bad)
+    assert ei.value.status == "MISMATCH" and "n_triplets: found 46, expected 47" in ei.value.message
+    assert json.loads((sb.meta_dir / "inventory_report.json").read_text())["status"] == "MISMATCH"
+    assert default_expectations(cfg) is None  # synthetic repo != expectations repo
+    real = default_expectations(load_bright_config(repo_root / "configs" / "data_bright.yaml"))
+    assert real is not None and real.n_triplets == 4246 and real.n_events == 14
+
+
 def test_event_metric_epsg_rules() -> None:
     assert event_metric_epsg([32633, 32633], [(15.0, 45.0)]) == 32633
     assert event_metric_epsg([4326], [(136.9, 37.4)]) == 32653

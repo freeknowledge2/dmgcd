@@ -270,13 +270,17 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m dmgcd.data.check_splits", description=__doc__.splitlines()[0])
     p.add_argument("--meta", type=Path, required=True)
     p.add_argument("--tiles", type=Path, required=True)
+    p.add_argument(
+        "--out", type=Path, default=None,
+        help="report directory (default: --tiles; required when the tiles are read-only, e.g. /kaggle/input)",
+    )
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
 
 
-@cli_entry("tiles", command="check_splits")
+@cli_entry(("out", "tiles"), command="check_splits")
 def main(argv: list[str]) -> CliResult:
-    """CLI entry point (report written to the tiles directory)."""
+    """CLI entry point (report written to ``--out``, falling back to the tiles directory)."""
     args = _parse_args(argv)
     setup_logging(None, args.log_level)
     results = run_all_checks(load_inputs(args.meta, args.tiles))

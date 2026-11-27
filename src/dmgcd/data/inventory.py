@@ -11,7 +11,10 @@
    files and values), pixels per class, building components (8-connectivity), centroid.
 3. Metric frame per event (:mod:`dmgcd.data.geo`): footprint bbox ``bm_*`` and centroid ``cx_m/cy_m`` in
    the event's metric CRS ``metric_epsg``, ground sampling distance ``gsd_m``.
-4. Outputs in ``--out``: ``manifest_raw.parquet``, ``excluded.csv``, ``class_hist_event.csv``,
+4. Counts are compared with ``configs/bright_expectations.yaml`` (the plan's verified facts: 14 events,
+   4246 complete triplets, per-event counts) when it describes ``hf_repo``; any difference -> status
+   ``MISMATCH``, exit 3, after all outputs are written. Mask shapes/dtypes are recorded in the report.
+5. Outputs in ``--out``: ``manifest_raw.parquet``, ``excluded.csv``, ``class_hist_event.csv``,
    ``inventory_report.json`` (+ ``report.json``). Pre/post georeferencing is NOT read here (network cost);
    its agreement with the target grid is asserted during tiling.
 """
@@ -22,19 +25,22 @@ import argparse
 import logging
 import multiprocessing
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
 
+from dmgcd.config import load_yaml_config
+from dmgcd.data.bright_preflight import BrightExpectations
 from dmgcd.data.bright_source import KINDS, BrightDataConfig, BrightSource, decode_geotiff, load_bright_config
 from dmgcd.data.geo import bounds_center_lonlat, bounds_to_metric, event_metric_epsg
 from dmgcd.data.tables import atomic_write_csv, atomic_write_parquet
 from dmgcd.errors import CliResult, DataIntegrityError, DmgcdError, cli_entry
 from dmgcd.io_utils import atomic_write_json, sha256_file
 from dmgcd.logging_utils import setup_logging
-from dmgcd.platform_utils import cpu_count_effective
+from dmgcd.platform_utils import cpu_count_effective, project_root
 
 __all__ = [
     "MAX_EXAMPLES",
@@ -46,6 +52,8 @@ __all__ = [
     "add_metric_frame",
     "build_manifest",
     "class_hist_by",
+    "compare_with_expectations",
+    "default_expectations",
     "run_inventory",
     "main",
 ]
@@ -158,6 +166,7 @@ def mask_stats(data: bytes, name: str) -> dict[str, Any]:
         "member": name,
         "h": r.height,
         "w": r.width,
+        "dtype": str(band.dtype),
         "crs_epsg": r.crs_epsg,
         "values": [int(v) for v in values],
         "px_counts": [int(c) for c in counts],
@@ -305,8 +314,52 @@ def class_hist_by(df: pd.DataFrame, key: str, class_values: list[int]) -> pd.Dat
     return out.reset_index()
 
 
-def run_inventory(cfg: BrightDataConfig, out_dir: Path, *, workers: int = 4) -> dict[str, Any]:
-    """Run the whole inventory and write its outputs; returns the report dict."""
+def compare_with_expectations(df: pd.DataFrame, n_excluded: int, exp: BrightExpectations) -> list[str]:
+    """Compare the inventory with ``configs/bright_expectations.yaml`` (the plan's verified facts).
+
+    Returns:
+        Human readable mismatches (empty list = consistent).
+    """
+    mismatches: list[str] = []
+    counts = df.groupby("event").size().to_dict() if len(df) else {}
+    if len(counts) != exp.n_events:
+        mismatches.append(f"n_events: found {len(counts)}, expected {exp.n_events}")
+    if len(df) != exp.n_triplets:
+        mismatches.append(f"n_triplets: found {len(df)}, expected {exp.n_triplets}")
+    if n_excluded:
+        mismatches.append(f"{n_excluded} incomplete triplet(s); the facts say every triplet is complete")
+    for ev, n_exp in sorted(exp.per_event_triplets.items()):
+        n = int(counts.get(ev, 0))
+        if n != n_exp:
+            mismatches.append(f"{ev}: {n} triplets, expected {n_exp}")
+    extra = sorted(set(counts) - set(exp.events))
+    if extra:
+        mismatches.append(f"events not in the expectations: {extra}")
+    return mismatches
+
+
+def default_expectations(cfg: BrightDataConfig) -> BrightExpectations | None:
+    """``configs/bright_expectations.yaml`` when it exists and describes ``cfg.hf_repo``, else ``None``."""
+    path = project_root() / "configs" / "bright_expectations.yaml"
+    if not path.is_file():
+        log.info("no expectations file at %s; inventory facts are not compared", path)
+        return None
+    exp = load_yaml_config(path, BrightExpectations)
+    if exp.repo_id != cfg.hf_repo:
+        log.info("expectations describe %s, config uses %s; facts are not compared", exp.repo_id, cfg.hf_repo)
+        return None
+    return exp
+
+
+def run_inventory(
+    cfg: BrightDataConfig, out_dir: Path, *, workers: int = 4, expectations: BrightExpectations | None = None
+) -> dict[str, Any]:
+    """Run the whole inventory and write its outputs; returns the report dict.
+
+    Raises:
+        DataIntegrityError: (status ``MISMATCH``) the counts differ from ``expectations`` — raised after
+            all outputs and ``inventory_report.json`` have been written.
+    """
     out_dir = Path(out_dir)
     with BrightSource(cfg) as src:
         listings = {k: parse_listing(k, src.member_names(k), cfg) for k in ("pre", "post", "target")}
@@ -335,6 +388,9 @@ def run_inventory(cfg: BrightDataConfig, out_dir: Path, *, workers: int = 4) -> 
         }
         for ev, sub in df.groupby("event", sort=True)
     }
+    mask_shapes = dict(Counter(f"{s['h']}x{s['w']}" for s in stats))
+    mask_dtypes = dict(Counter(str(s["dtype"]) for s in stats))
+    mismatches = compare_with_expectations(df, len(excl_df), expectations) if expectations is not None else []
     report = {
         "status": "OK",
         "hf_repo": cfg.hf_repo,
@@ -344,12 +400,23 @@ def run_inventory(cfg: BrightDataConfig, out_dir: Path, *, workers: int = 4) -> 
         "n_events": int(df["event"].nunique()) if len(df) else 0,
         "per_event": per_event,
         "missing_events": missing_events,
+        "mask_shapes": mask_shapes,
+        "mask_dtypes": mask_dtypes,
+        "expectations": None if expectations is None else {"repo_id": expectations.repo_id, "mismatches": mismatches},
         "manifest_raw_sha256": sha256_file(manifest_path),
         "target_zip": str(target_zip),
         "target_zip_sha256": sha256_file(target_zip),
         "traffic": traffic,
     }
+    if mismatches:
+        report["status"] = "MISMATCH"
     atomic_write_json(out_dir / "inventory_report.json", report)
+    if mismatches:
+        raise DataIntegrityError(
+            f"inventory differs from the expected BRIGHT facts: {mismatches[:MAX_EXAMPLES]}",
+            context={"mismatches": mismatches},
+            status="MISMATCH",
+        )
     return report
 
 
@@ -358,6 +425,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True, help="meta directory (outputs + report.json)")
     p.add_argument("--workers", type=int, default=min(4, cpu_count_effective()))
+    p.add_argument(
+        "--expectations", type=Path, default=None,
+        help="facts YAML to compare against (default: configs/bright_expectations.yaml when it matches hf_repo)",
+    )
+    p.add_argument("--no-expectations", action="store_true", help="skip the comparison with the expected facts")
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
 
@@ -368,7 +440,13 @@ def main(argv: list[str]) -> CliResult:
     args = _parse_args(argv)
     setup_logging(args.out, args.log_level)
     cfg = load_bright_config(args.config)
-    report = run_inventory(cfg, args.out, workers=max(1, args.workers))
+    if args.no_expectations:
+        exp = None
+    elif args.expectations is not None:
+        exp = load_yaml_config(args.expectations, BrightExpectations)
+    else:
+        exp = default_expectations(cfg)
+    report = run_inventory(cfg, args.out, workers=max(1, args.workers), expectations=exp)
     summary = [
         f"inventory: {report['n_triplets']} triplets, {report['n_events']} events, "
         f"{report['n_excluded']} excluded -> {Path(args.out) / 'manifest_raw.parquet'}",
