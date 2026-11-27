@@ -79,6 +79,7 @@ ESTIMATE_AFTER_PAIRS = 100
 MAX_GRID_MISMATCH_FRAC = 0.01
 STATS_MAX_TILES = 2000
 PREFETCH = 4
+PROGRESS_EVERY = 200
 _ARTIFACTS = ("tiling_progress.jsonl", "tiling_state.json", "manifest_tiles.parquet", "stats.json", "tiling_report.json", "excluded.csv")
 
 
@@ -627,6 +628,12 @@ class TilingRun:
                                     f"with codec {codec}",
                                     context={"estimate_gb": est, "budget_gb": self.cfg.disk_budget_gb, "codec": codec},
                                 )
+                        if n_new % PROGRESS_EVERY == 0:
+                            el = time.monotonic() - self.t0
+                            log.info(
+                                "progress: %d/%d pairs (%d this run), %.2f GB, %.1f s/pair, traffic %s",
+                                done_pairs, total_pairs, n_new, bytes_done / 1024**3, el / n_new, src.traffic(),
+                            )
                         if shutdown_requested():
                             stop_reason = "interrupted"
                             break
