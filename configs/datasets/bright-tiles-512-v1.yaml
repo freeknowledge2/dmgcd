@@ -1,0 +1,42 @@
+# Reference record of the Kaggle dataset produced by Stage 1 — the input of Stage 2.
+# Verified read-only on Kaggle on 2026-11-27 with `python -m dmgcd.data.verify_tiles --decode-sample 0`
+# (notebook johnberret/notebook0ff482273e, code 762b066): PASS, 0 problems, all 11908 tiles decoded and
+# hash-checked, check_splits 9/9, tests/test_splits_no_leak.py::test_real_manifest_from_env passed.
+dataset: johnberret/bright-tiles-512-v1
+dataset_version: 1
+source_notebook: johnberret/notebookbf4bd0515f        # Stage 1 run 2 (CPU, 34 min)
+tiling_code_commit: c5877dd                           # corner-shift grid check < 0.1 px
+verification_code_commit: 762b066
+kaggle_mount: /kaggle/input/datasets/johnberret/bright-tiles-512-v1/tiles   # NOT /kaggle/input/bright-tiles-512-v1/tiles
+# Kaggle auto-extracted every shard archive on dataset creation: train/tiles_0000.zip -> train/tiles_0000/{pre,post,mask}/.
+# dmgcd.data.shards.ShardReader resolves both layouts; the manifest keeps the original shard ids (*.zip).
+shard_layout: dir
+n_files_under_tiles: 35746
+n_shards: 9                    # train 4, val_iid 2, test_iid 2, ood_test 1
+tiling:
+  status: COMPLETED
+  codec: png
+  codec_fallback: null
+  pairs_total: 2977
+  pairs_excluded: 0
+  size_gib: 6.807
+  tiles_per_split: {train: 6696, val_iid: 1912, test_iid: 2248, ood_test: 1052}
+  max_corner_shift_px: {threshold: 0.1, hawaii-wildfire_post: 0.0228, all_other_events: 0.0}
+  config_hash: 21dcd0b64dc898bceaadb0c081a07ccdc1cd435ba726868489e9332e03695a74
+stats:                         # uint8 scale [0, 255]; divide by 255 after the uint8 -> float32/255 step
+  n_tiles: 2000
+  optical_mean: [93.93712957763664, 88.71497422409054, 80.43984442329409]
+  optical_std: [67.9843220961249, 58.78563929561258, 54.493097961714795]
+  sar_mean: [56.466470436096245]
+  sar_std: [43.17387159539169]
+sha256:
+  manifest_tiles.parquet: e305b7a71a141920edb283bf2145aba4dc958d24d4e4379f5d2c6e1dbc66244e
+  stats.json: dc9ff03e827151ded14f159538b8fe61bd518602227ca51b1fe0fa14b3944874
+  tiling_report.json: c25f3a277437ece370838b75ce2ebbef74fc52f83d91b23ff4c273f5152a57b6
+  meta/manifest_raw.parquet: 1f418e8ead6655e58c9b4e4ed57e4abfb24b35df372ad432781d55dffec6fda6
+  meta/splits.parquet: b6ffd83e82b7eb7ecb737b1869a14a6b9b9b622af07f068da0d43de610b5fd70
+  meta/splits_bright.yaml: 70841094db20f12ffdfa2b5c42f604769125c56651c1830fa39cb58a46d52958
+# Read performance observed on Kaggle (first read of each file is lazily fetched):
+#   batch (commit) run: 0.41 s/tile for read+decode+md5 of all 11908 tiles (4905 s);
+#   interactive session: 0.12 s/tile on a random sample; already-fetched files read at 520-620 MB/s.
+first_read_s_per_tile: {commit_run: 0.41, interactive: 0.12}

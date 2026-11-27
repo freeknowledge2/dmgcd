@@ -83,6 +83,22 @@ def test_verify_report_checks(tiled) -> None:
     assert not missing_dir.exists()  # verification never writes into --tiles
 
 
+def test_reference_record_is_consistent(repo_root: Path) -> None:
+    """configs/datasets/bright-tiles-512-v1.yaml: the Stage 2 input reference is complete and self-consistent."""
+    import yaml
+
+    from dmgcd.data.verify_tiles import REFERENCE_FILES
+
+    ref = yaml.safe_load((repo_root / "configs" / "datasets" / "bright-tiles-512-v1.yaml").read_text(encoding="utf-8"))
+    assert set(ref["sha256"]) == set(REFERENCE_FILES)
+    assert all(len(h) == 64 and int(h, 16) >= 0 for h in ref["sha256"].values())
+    t = ref["tiling"]
+    assert t["status"] == "COMPLETED" and t["pairs_excluded"] == 0 and t["size_gib"] <= 15
+    assert sum(t["tiles_per_split"].values()) == 11908
+    assert ref["kaggle_mount"].startswith("/kaggle/input/datasets/") and ref["shard_layout"] == "dir"
+    assert len(ref["stats"]["optical_mean"]) == 3 and len(ref["stats"]["sar_std"]) == 1
+
+
 def test_check_splits_report_goes_to_out_not_into_tiles(tiled, tmp_path: Path) -> None:
     """On Kaggle the tiles live in read-only /kaggle/input: the report must go to --out."""
     out = tmp_path / "leak_report"
