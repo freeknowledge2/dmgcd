@@ -254,6 +254,36 @@ def test_pipeline_on_synthetic_data_passes_all_checks(tmp_path: Path) -> None:
     assert all(r["status"] == "PASS" for r in results)
 
 
+def test_web_mercator_event_with_hawaii_like_post_grid(tmp_path: Path) -> None:
+    """An EPSG:3857 event whose post rasters carry hawaii's pixel-size rounding: no exclusion, 9/9 PASS."""
+    import json
+
+    gsd = 0.37685996965592494
+    events = {
+        "hawk-fire": EventSpec("wildfire", 6, 4, epsg=3857, origin=(-17440313.358379304, 2378812.859168927), gsd=gsd, gap=40.0),
+        "alpha-quake": EventSpec("earthquake", 4, 3, origin=(500000.0, 5000000.0)),
+        "delta-quake": EventSpec("earthquake", 2, 1, origin=(700000.0, 5200000.0)),
+        "eps-fire": EventSpec("wildfire", 1, 2, origin=(710000.0, 5200000.0)),
+    }
+
+    def mutate(kind: str, rid: str, item: dict) -> None:
+        if kind == "post" and rid.startswith("hawk-fire"):
+            a, b, c, d, e, f = item["transform"]
+            item["transform"] = (0.37686827154079405, b, c, d, -0.3768682660537119, f)
+
+    sb = make_synth_bright(tmp_path, events, mutate=mutate)
+    run_pipeline(sb)
+    report = json.loads((sb.tiles_dir / "tiling_report.json").read_text())
+    assert report["status"] == "COMPLETED" and report["pairs_excluded"] == 0
+    hawk_shift = report["max_corner_shift_px"]["per_event"]["hawk-fire"]
+    assert 0.0 < hawk_shift["grid_shift_post_px"] < 0.01 and hawk_shift["grid_shift_pre_px"] == 0.0
+    inp = load_inputs(sb.meta_dir, sb.tiles_dir)
+    hawk = inp.tiles[inp.tiles["event"] == "hawk-fire"]
+    assert set(hawk["crs_epsg"]) == {3857} and set(hawk["metric_epsg"]) == {32604}
+    assert {"train", "val_iid", "test_iid"} <= set(hawk["split"])  # spatial assertions 5/6 really exercised
+    assert all(r["status"] == "PASS" for r in run_all_checks(inp))
+
+
 @pytest.mark.kaggle
 def test_real_manifest_from_env() -> None:
     meta = os.environ.get("DMGCD_TILES_META")

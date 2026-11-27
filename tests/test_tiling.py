@@ -15,7 +15,7 @@ from bright_synth import SIZE, EventSpec, make_synth_bright, run_pipeline
 from dmgcd.data.bright_source import Raster, decode_geotiff, load_bright_config
 from dmgcd.data.codecs import decode_gray, decode_optical
 from dmgcd.data.shards import ShardReader
-from dmgcd.data.tiling import PostMatcher, TilingRun, WelfordStats, grids_match, pad_to_multiple
+from dmgcd.data.tiling import PostMatcher, TilingRun, WelfordStats, corner_shift_px, grids_match, pad_to_multiple
 from dmgcd.data.tiling import main as tiling_main
 from dmgcd.errors import DataIntegrityError, DiskBudgetError, ResumeError
 
@@ -131,16 +131,36 @@ def test_grid_mismatch_is_excluded_and_fatal_above_1pct(tmp_path: Path) -> None:
     assert "alpha-quake_00000002" not in set(tiles["raw_id"])
 
 
-def test_grids_match_unit() -> None:
-    def r(t: tuple[float, ...], epsg: int = 32633, h: int = 4) -> Raster:
-        return Raster(np.zeros((1, h, 4), np.uint8), t, epsg, None, 1, "uint8", h, 4, (0, 0, 1, 1))  # type: ignore[arg-type]
+def _raster(t: tuple[float, ...], epsg: int = 32633, h: int = 1024, w: int = 1024) -> Raster:
+    return Raster(np.zeros((1, 1, 1), np.uint8), t, epsg, None, 1, "uint8", h, w, (0, 0, 1, 1))  # type: ignore[arg-type]
 
+
+def test_grids_match_corner_shift() -> None:
     base = (0.3, 0.0, 600000.0, 0.0, -0.3, 3000000.0)
+    r = _raster
     assert grids_match(r(base), r(base), r(base)) is None
-    assert grids_match(r((0.3, 0.0, 600000.1, 0.0, -0.3, 3000000.0)), r(base), r(base)) is None  # within 1e-6 relative
-    assert "transform" in (grids_match(r(base), r((0.3, 0.0, 600010.0, 0.0, -0.3, 3000000.0)), r(base)) or "")
+    # origin offsets: 0.02 px passes, 0.2 px and 1 px fail
+    assert grids_match(r(base), r((0.3, 0.0, 600000.006, 0.0, -0.3, 3000000.0)), r(base)) is None
+    msg = grids_match(r(base), r((0.3, 0.0, 600000.06, 0.0, -0.3, 3000000.0)), r(base)) or ""
+    assert "corner shift post" in msg and "0.2000 px" in msg
+    assert "corner shift pre" in (grids_match(r((0.3, 0.0, 600000.0, 0.0, -0.3, 3000000.3)), r(base), r(base)) or "")
+    # pixel-size drift accumulates over the image: 1.5e-4 relative over 1024 px = 0.15 px at the far corner
+    drift = (0.3 * (1 + 1.5e-4), 0.0, 600000.0, 0.0, -0.3, 3000000.0)
+    assert grids_match(r(base), r(drift), r(base)) is not None
+    assert corner_shift_px(r(drift), r(base)) == pytest.approx(1024 * 1.5e-4, rel=1e-6)
     assert "crs" in (grids_match(r(base, 32634), r(base), r(base)) or "")
-    assert "shape" in (grids_match(r(base, h=5), r(base), r(base)) or "")
+    assert "shape" in (grids_match(r(base, h=1000), r(base), r(base)) or "")
+    assert corner_shift_px(r(base), r((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))) == float("inf")
+
+
+def test_hawaii_post_pixel_size_rounding_is_accepted() -> None:
+    """Regression with the exact transforms of hawaii-wildfire_00000015 (BRIGHT, EPSG:3857)."""
+    target = (0.37685996965592494, 0.0, -17440313.358379304, 0.0, -0.3768671526668186, 2378812.859168927)
+    post = (0.37686827154079405, 0.0, -17440313.358379304, 0.0, -0.3768682660537119, 2378812.8591689267)
+    t, p = _raster(target, 3857), _raster(post, 3857)
+    shift = corner_shift_px(p, t)
+    assert 0.015 < shift < 0.03  # ~0.0226 px = 8.5 mm over 1024 px
+    assert grids_match(t, p, t) is None
 
 
 def test_codec_fallback_then_budget_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

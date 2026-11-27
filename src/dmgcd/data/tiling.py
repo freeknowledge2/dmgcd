@@ -7,9 +7,11 @@
    restrict the work (mini-runs).
 2. Pre members are read in archive-offset order (sequential HTTP ranges, prefetched by one background
    thread); posts come from a bounded buffer (256) filled in post-offset order, misses are read directly.
-3. Per pair: decode; shapes, transforms (relative tolerance 1e-6) and CRS of pre/post/target must agree,
-   otherwise the pair is excluded with reason ``grid_mismatch`` (``excluded.csv``); > 1 % excluded ->
-   DataIntegrityError.
+3. Per pair: decode; shapes and CRS of pre/post/target must be equal and the image corners of pre/post
+   must lie within ``MAX_CORNER_SHIFT_PX`` (0.1 px) of the target's (see :func:`grids_match` for why this
+   replaces the plan's relative 1e-6 tolerance), otherwise the pair is excluded with reason
+   ``grid_mismatch`` (``excluded.csv``); > 1 % excluded -> DataIntegrityError. The measured shifts are
+   stored per tile (``grid_shift_pre_px``, ``grid_shift_post_px``) and their maxima per event in the report.
 4. :func:`normalize_optical` / :func:`normalize_sar`; :func:`optical_quality` flags in the manifest.
 5. Padding to a multiple of ``tile_size`` (images reflect, mask ``ignore_index``); tiles with
    ``valid_fraction < min_valid_fraction`` are skipped.
@@ -57,9 +59,11 @@ __all__ = [
     "POST_BUFFER_PAIRS",
     "ESTIMATE_AFTER_PAIRS",
     "MAX_GRID_MISMATCH_FRAC",
+    "MAX_CORNER_SHIFT_PX",
     "STATS_MAX_TILES",
     "PairJob",
     "select_jobs",
+    "corner_shift_px",
     "grids_match",
     "pad_to_multiple",
     "tile_pair",
@@ -77,6 +81,7 @@ RESTRICTED_DIR = "restricted"
 POST_BUFFER_PAIRS = 256
 ESTIMATE_AFTER_PAIRS = 100
 MAX_GRID_MISMATCH_FRAC = 0.01
+MAX_CORNER_SHIFT_PX = 0.1
 STATS_MAX_TILES = 2000
 PREFETCH = 4
 PROGRESS_EVERY = 200
@@ -133,17 +138,50 @@ def select_jobs(manifest: pd.DataFrame, splits: pd.DataFrame, cfg: BrightDataCon
     ]
 
 
-def grids_match(pre: Raster, post: Raster, target: Raster, rtol: float = 1e-6) -> str | None:
-    """Return ``None`` when the three rasters share shape, CRS and transform, else a description."""
+def _corners(transform: tuple[float, ...], height: int, width: int) -> np.ndarray:
+    a, b, c, d, e, f = (float(v) for v in transform[:6])
+    cols = np.array([0.0, width, 0.0, width])
+    rows = np.array([0.0, 0.0, height, height])
+    return np.stack([c + cols * a + rows * b, f + cols * d + rows * e], axis=1)
+
+
+def corner_shift_px(raster: Raster, ref: Raster) -> float:
+    """Largest distance between the four image corners of ``raster`` and ``ref``, in pixels of ``ref``.
+
+    Corners are taken at the same pixel indices (0/W, 0/H) of both grids, so the value captures origin
+    offsets AND pixel-size differences accumulated over the whole image (rotation terms included).
+
+    Returns:
+        Shift in ``ref`` pixels (``inf`` for a degenerate ``ref`` transform).
+    """
+    a, b, _, d, e, _ = (float(v) for v in ref.transform[:6])
+    px = min(float(np.hypot(a, d)), float(np.hypot(b, e)))
+    if not np.isfinite(px) or px <= 0.0:
+        return float("inf")
+    disp = _corners(raster.transform, ref.height, ref.width) - _corners(ref.transform, ref.height, ref.width)
+    return float(np.hypot(disp[:, 0], disp[:, 1]).max() / px)
+
+
+def grids_match(pre: Raster, post: Raster, target: Raster, max_shift_px: float = MAX_CORNER_SHIFT_PX) -> str | None:
+    """Return ``None`` when pre/post/target share shape and CRS and their corners agree within ``max_shift_px``.
+
+    Deliberate deviation from the plan's "relative tolerance 1e-6" (decided 2026-11-27): BRIGHT's
+    hawaii-wildfire post rasters (EPSG:3857) store a pixel size of 0.3768683 m vs 0.3768600 m in pre/target
+    with an identical origin, i.e. a relative difference of 2.2e-5 but only 0.02 px (8.5 mm) at the far
+    corner of a 1024 px image. A relative test rejected all 65 hawaii pairs (the only training wildfire
+    event); the corner test accepts sub-pixel metadata rounding and still rejects real misregistration.
+    """
     if not (pre.height == post.height == target.height and pre.width == post.width == target.width):
         return f"shape pre {pre.height}x{pre.width} post {post.height}x{post.width} target {target.height}x{target.width}"
     if not (pre.crs_epsg == post.crs_epsg == target.crs_epsg):
         return f"crs pre {pre.crs_epsg} post {post.crs_epsg} target {target.crs_epsg}"
-    t = np.asarray(target.transform)
     for label, r in (("pre", pre), ("post", post)):
-        x = np.asarray(r.transform)
-        if not np.allclose(x, t, rtol=rtol, atol=1e-12):
-            return f"transform {label} {tuple(x)} != target {tuple(t)}"
+        shift = corner_shift_px(r, target)
+        if not shift < max_shift_px:
+            return (
+                f"corner shift {label} vs target {shift:.4f} px >= {max_shift_px} px "
+                f"({label} transform {tuple(round(v, 9) for v in r.transform)}, target {tuple(round(v, 9) for v in target.transform)})"
+            )
     return None
 
 
@@ -463,6 +501,7 @@ class TilingRun:
         problem = grids_match(pre, post, tgt)
         if problem is not None:
             return [], [], {"raw_id": job.raw_id, "event": job.event, "split": job.split, "reason": "grid_mismatch", "detail": problem}
+        shift_pre, shift_post = corner_shift_px(pre, tgt), corner_shift_px(post, tgt)
         pre_u8, opt_params = normalize_optical(pre.array, pre.nodata)
         if post.count != 1:
             raise DataIntegrityError(
@@ -526,6 +565,8 @@ class TilingRun:
                 "md5_post_array": _md5(t.post),
                 "pre_is_constant": bool(t.pre.min() == t.pre.max()),
                 "post_is_constant": bool(t.post.min() == t.post.max()),
+                "grid_shift_pre_px": shift_pre,
+                "grid_shift_post_px": shift_post,
                 "codec": codec,
                 "opt_mode": opt_params["mode"],
                 "sar_mode": sar_params["mode"],
@@ -714,6 +755,12 @@ class TilingRun:
         if len(tiles):
             for (ev, s), n in tiles.groupby(["event", "split"]).size().items():
                 per_event.setdefault(str(ev), {})[str(s)] = int(n)
+        shift_cols = ["grid_shift_pre_px", "grid_shift_post_px"]
+        max_shift = (
+            {str(ev): {c: float(v) for c, v in row.items()} for ev, row in tiles.groupby("event")[shift_cols].max().iterrows()}
+            if len(tiles) and set(shift_cols) <= set(tiles.columns)
+            else {}
+        )
         report = {
             "status": "COMPLETED" if complete else "PARTIAL",
             "stop_reason": attempt["stop_reason"],
@@ -729,6 +776,7 @@ class TilingRun:
             "tiles_per_split": per_split,
             "tiles_restricted": int(len(restricted)),
             "tiles_per_event": dict(sorted(per_event.items())),
+            "max_corner_shift_px": {"threshold": MAX_CORNER_SHIFT_PX, "per_event": dict(sorted(max_shift.items()))},
             "size_gb": sum(dir_size_gb(d) for d in self._all_split_dirs() if d.exists()),
             "seconds_this_run": round(time.monotonic() - self.t0, 1),
             "new_pairs_this_run": attempt["new_pairs"],
