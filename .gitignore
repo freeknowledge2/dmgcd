@@ -10,3 +10,4 @@ runs/
 reports/*
 !reports/kernel_gate.json
 third_party/
+work/

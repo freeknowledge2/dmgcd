@@ -1,0 +1,51 @@
+# BRIGHT (optical pre -> SAR post) data pipeline, Stage 1. Schema: dmgcd.data.bright_source.BrightDataConfig.
+# Facts (verified 2026-11-27): 14 events, 4246 complete triplets, masks 1024x1024 uint8 in {0..3}.
+# CRS is MIXED (UTM zones, EPSG:4326 for bata/congo/haiti/noto, 3857 hawaii, 26913 marshall, ukraine in
+# 2 zones): blocks/buffers are computed in one metric (UTM) CRS per event, see dmgcd.data.geo.
+hf_repo: Kullervo/BRIGHT
+hf_revision: 46f202d9520cb0844a6ca4679d016d0d27a6d58c   # pinned by bright_preflight on 2026-11-26
+zips: {pre: pre-event.zip, post: post-event.zip, target: target.zip}
+work_dir: /kaggle/working/bright_work
+tiles_dir: /kaggle/working/tiles
+source_mode: stream            # stream | local
+local_zip_dir: null            # for source_mode=local (only if env_audit showed >= 16 GB free)
+filename_regex: '^(?:[^/]+/)?(?P<event>[a-z0-9_\-]+?)_(?P<idx>\d+)_(?P<kind>pre_disaster|post_disaster|building_damage)\.tif$'
+class_values: [0, 1, 2, 3]
+ignore_index: 255
+event_types:
+  bata-explosion: explosion
+  beirut-explosion: explosion
+  congo-volcano: volcano
+  haiti-earthquake: earthquake
+  hawaii-wildfire: wildfire
+  la_palma-volcano: volcano
+  libya-flood: flood
+  marshall-wildfire: wildfire
+  mexico-hurricane: storm
+  morocco-earthquake: earthquake
+  myanmar-hurricane: storm
+  noto-earthquake: earthquake
+  turkey-earthquake: earthquake
+  ukraine-conflict: conflict
+ood_test_events: [noto-earthquake, marshall-wildfire, bata-explosion]
+restricted_events: [ukraine-conflict, mexico-hurricane, myanmar-hurricane]   # split ood_ext
+include_restricted: false      # true -> ood_ext tiled into SEPARATE shards under restricted/
+ood_building_share: [0.10, 0.25]
+iid_ratios: {train: 0.70, val_iid: 0.15, test_iid: 0.15}
+spatial_block_m: 2000
+overlap_merge_min_frac: 0.01   # merge only footprints overlapping >= 1% of the smaller one
+buffer_m: 60                   # val/test images closer than this to a train image (same event) -> discard
+split_seed: 0
+tile_size: 512
+tile_stride: 512
+min_valid_fraction: 0.5
+optical_codec: png             # png | jpeg95 (automatic fallback only with auto_codec_fallback: true)
+auto_codec_fallback: true
+png_compression: 3
+shard_target_gb: 1.0
+disk_budget_gb: 15.0
+quality_flags: {low_contrast_std: 12.0, max_zero_fraction: 0.5}
+limit_events: null             # tiling only: list of events for local mini-runs
+max_pairs_per_event: null      # tiling only
+stream_block_mb: 8
+stream_cache_mb: 512

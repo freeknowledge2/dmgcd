@@ -1,0 +1,6 @@
+# Local Windows mini-run: full inventory + splits, tiling of 3 events x 20 pairs (~1 GB of HTTP traffic).
+base: data_bright.yaml
+work_dir: work/bright
+tiles_dir: work/tiles
+limit_events: [noto-earthquake, haiti-earthquake, bata-explosion]
+max_pairs_per_event: 20
