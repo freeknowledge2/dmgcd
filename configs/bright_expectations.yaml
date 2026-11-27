@@ -1,0 +1,46 @@
+# Expectations for `python -m dmgcd.data.bright_preflight`.
+# Source of the numbers: HF Kullervo/BRIGHT verified 2026-11-25 (plan v2.2, table of events).
+# Any deviation -> status MISMATCH, exit 3: the data on HF changed and the plan needs a review.
+repo_id: Kullervo/BRIGHT
+repo_type: dataset
+revision: main
+archives:
+  pre: pre-event.zip
+  post: post-event.zip
+  target: target.zip
+n_events: 14
+n_triplets: 4246
+events:
+  - bata-explosion
+  - beirut-explosion
+  - congo-volcano
+  - haiti-earthquake
+  - hawaii-wildfire
+  - la_palma-volcano
+  - libya-flood
+  - marshall-wildfire
+  - mexico-hurricane
+  - morocco-earthquake
+  - myanmar-hurricane
+  - noto-earthquake
+  - turkey-earthquake
+  - ukraine-conflict
+# Complete pre/post/target triplets per event (plan v2.2, column "pary"; sums to 4246).
+per_event_triplets:
+  bata-explosion: 107
+  beirut-explosion: 133
+  congo-volcano: 123
+  haiti-earthquake: 73
+  hawaii-wildfire: 65
+  la_palma-volcano: 933
+  libya-flood: 124
+  marshall-wildfire: 77
+  mexico-hurricane: 212
+  morocco-earthquake: 567
+  myanmar-hurricane: 126
+  noto-earthquake: 79
+  turkey-earthquake: 1114
+  ukraine-conflict: 513
+# WARNING (not mismatch) when the median uncompressed/compressed ratio of an event's pre images
+# exceeds this value: near-constant (empty / placeholder) rasters compress extremely well.
+max_median_pre_compression_ratio: 20.0

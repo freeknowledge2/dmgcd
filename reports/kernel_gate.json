@@ -1,0 +1,22 @@
+{
+  "status": "FAIL",
+  "binding": true,
+  "platform": "kaggle",
+  "reasons": [
+    "compile_timeout"
+  ],
+  "metrics": {
+    "torch": "2.11.0+cu130",
+    "gpu": "Tesla T4",
+    "capability": [
+      7,
+      5
+    ],
+    "install": {
+      "status": "compile_timeout",
+      "seconds": 2400.036384581,
+      "log": "reports/kernel_build.log"
+    }
+  },
+  "model_b": "crossattn_unet"
+}

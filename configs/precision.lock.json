@@ -1,0 +1,13 @@
+{
+  "amp_dtype": "float16",
+  "fp16_over_fp32_resnet": 5.312977677299913,
+  "bf16_over_fp16_resnet": 0.14623165237326616,
+  "gpu": "Tesla T4",
+  "capability": [
+    7,
+    5
+  ],
+  "torch": "2.11.0+cu130",
+  "decided_at": "2026-11-27T17:45:17+00:00",
+  "platform": "kaggle"
+}

@@ -1,0 +1,317 @@
+# dmgcd data / weights / code license registry. Enforced by dmgcd.licenses.validate_track().
+# commercial_ok: true | false | unknown       research_ok: true | restricted | false
+# Evidence quotes are verbatim fragments of the cited page on the `retrieved` date (Markdown link/bold syntax removed).
+# "DO WERYFIKACJI" in a quote = fact not re-verified by this repo yet (do not rely on it commercially).
+# This is not legal advice; weights trained on NC data are treated as NC.
+
+groups:
+  "bright:@rcore":
+    - bright:bata-explosion
+    - bright:beirut-explosion
+    - bright:congo-volcano
+    - bright:haiti-earthquake
+    - bright:hawaii-wildfire
+    - bright:la_palma-volcano
+    - bright:libya-flood
+    - bright:marshall-wildfire
+    - bright:morocco-earthquake
+    - bright:noto-earthquake
+    - bright:turkey-earthquake
+  "bright:@rext":
+    - bright:mexico-hurricane
+    - bright:myanmar-hurricane
+    - bright:ukraine-conflict
+
+entries:
+  - id: bright
+    kind: dataset
+    license_ids: ["CC-BY-SA-4.0 (HF metadata)", "CC-BY-NC-4.0", "CC-BY-4.0"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "license: cc-by-sa-4.0"
+        retrieved: 2026-11-26
+        sha256_local: null
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "Label data of BRIGHT are provided under the same license as the optical images"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: []
+    notes: "sprzeczność HF vs README; etykiety = licencja optyki per zdarzenie"
+
+  # ---- BRIGHT events: Maxar optics (CC-BY-NC-4.0) ----
+  - id: bright:bata-explosion
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: &maxar_evidence
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "all optical images are from Maxar Open Data Program, following CC-BY-NC-4.0 license"
+        retrieved: 2026-11-26
+        sha256_local: null
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "The SAR images of BRIGHT is provided by Capella Open Data Gallery and Umbra Space"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:beirut-explosion
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:congo-volcano
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:haiti-earthquake
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:libya-flood
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:marshall-wildfire
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC; ood_test"
+  - id: bright:morocco-earthquake
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+  - id: bright:noto-earthquake
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC; ood_test"
+  - id: bright:turkey-earthquake
+    kind: dataset_event
+    license_ids: ["CC-BY-NC-4.0 (optyka+etykiety, Maxar)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence: *maxar_evidence
+    parents: [bright]
+    notes: "Maxar Open Data; NC"
+
+  # ---- BRIGHT events: non-Maxar optics ----
+  - id: bright:hawaii-wildfire
+    kind: dataset_event
+    license_ids: ["UNKNOWN-NOAA"]
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "are from High-Resolution Orthoimagery project of NOAA Office for Coastal Management"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: [bright]
+    notes: "optyka NOAA OCM; licencja DO WERYFIKACJI (HIPOTEZA: domena publiczna US)"
+  - id: bright:la_palma-volcano
+    kind: dataset_event
+    license_ids: ["CC-BY-4.0 (optyka IGN)", "CC-BY-4.0 (SAR)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: true
+    evidence:
+      - url: https://huggingface.co/datasets/Kullervo/BRIGHT/blob/main/README.md
+        quote: "La Palma-volcano eruption-2021 are from IGN (Spain) following CC-BY 4.0 license"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: [bright]
+    notes: "wymaga pisemnego potwierdzenia autorów (HF metadata CC-BY-SA-4.0)"
+
+  # ---- BRIGHT events: optics provenance conflict (R-ext) ----
+  - id: bright:ukraine-conflict
+    kind: dataset_event
+    license_ids: ["CONFLICT: Maxar wg README / Google Earth wg tutorial.md"]
+    commercial_ok: false
+    research_ok: restricted
+    commercial_candidate: false
+    evidence: &rext_evidence
+      - url: https://github.com/ChenHongruixuan/BRIGHT/blob/master/tutorial.md
+        quote: "acquire and preprocess optical images over Ukraine, Myanmar, and Mexico"
+        retrieved: 2026-11-26
+        sha256_local: null
+      - url: https://github.com/ChenHongruixuan/BRIGHT/blob/master/tutorial.md
+        quote: "Open Google Earth Pro"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: [bright]
+    notes: "R-ext: domyślnie poza treningiem; tylko ood_ext z flagą allow_restricted_eval"
+  - id: bright:mexico-hurricane
+    kind: dataset_event
+    license_ids: ["CONFLICT: Maxar wg README / Google Earth wg tutorial.md"]
+    commercial_ok: false
+    research_ok: restricted
+    commercial_candidate: false
+    evidence: *rext_evidence
+    parents: [bright]
+    notes: "R-ext: domyślnie poza treningiem; tylko ood_ext z flagą allow_restricted_eval"
+  - id: bright:myanmar-hurricane
+    kind: dataset_event
+    license_ids: ["CONFLICT: Maxar wg README / Google Earth wg tutorial.md"]
+    commercial_ok: false
+    research_ok: restricted
+    commercial_candidate: false
+    evidence: *rext_evidence
+    parents: [bright]
+    notes: "R-ext: domyślnie poza treningiem; tylko ood_ext z flagą allow_restricted_eval"
+
+  # ---- other datasets ----
+  - id: urbansarfloods
+    kind: dataset
+    license_ids: ["CC-BY-4.0 (GitHub README)"]
+    commercial_ok: true
+    research_ok: true
+    commercial_candidate: true
+    gt_provenance: pending
+    evidence:
+      - url: https://github.com/jie666-6/UrbanSARFloods/blob/main/README.md
+        quote: "The dataset is are released under the CC-BY-4.0 license."
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: []
+    notes: "HF card bez pola licencji; GT provenance: pending"
+  - id: kurosiwo
+    kind: dataset
+    license_ids: ["MIT (paper)", "CC-BY (HF)"]
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://github.com/Orion-AI-Lab/KuroSiwo
+        quote: "DO WERYFIKACJI: sprzeczne deklaracje MIT (artykuł) vs CC-BY (HF)"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "licencja niejednoznaczna; do potwierdzenia przed torem commercial"
+  - id: xbd
+    kind: dataset
+    license_ids: ["CC-BY-NC-SA"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://xview2.org/dataset
+        quote: "DO WERYFIKACJI: xBD udostępniany na licencji CC BY-NC-SA 4.0"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "NC-SA: tylko research"
+  - id: levircd
+    kind: dataset
+    license_ids: ["ACADEMIC (Google Earth imagery)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://justchenhao.github.io/LEVIR/
+        quote: "DO WERYFIKACJI: obrazy Google Earth, użycie akademickie"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "odrzucony na start: jeden region, zmiana = budowa, brak OOD po zdarzeniach"
+  - id: spacenet8
+    kind: dataset
+    license_ids: ["CC-NC (wersja do weryfikacji; artykuł CVPRW 2022)"]
+    commercial_ok: false
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://spacenet.ai/sn8-challenge/
+        quote: "DO WERYFIKACJI: wersja licencji NC wg artykułu CVPRW 2022"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "odrzucony na start: słaby OOD; NC wbrew popularnej opinii CC BY-SA"
+
+  # ---- weights ----
+  - id: timm_imagenet_weights
+    kind: weights
+    license_ids: ["PER-MODEL (timm pretrained_cfg.license)"]
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    timm_models: [resnet34]
+    evidence:
+      - url: https://huggingface.co/timm
+        quote: "DO WERYFIKACJI: licencja per model w pretrained_cfg; wagi ImageNet-1k"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "ImageNet-1k: warunki ImageNet niejasne dla użycia komercyjnego wag"
+  - id: changemamba_vmamba_weights
+    kind: weights
+    license_ids: ["UNKNOWN"]
+    license_file: third_party/ChangeMamba/LICENSE
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    evidence: []
+    parents: []
+    notes: "licencja wag VMamba/ChangeMamba do potwierdzenia przez człowieka; license_ids z LICENSE repo kodu"
+
+  # ---- code ----
+  - id: bright_benchmark_code
+    kind: code
+    license_ids: ["Apache-2.0"]
+    commercial_ok: true
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://github.com/ChenHongruixuan/BRIGHT/blob/master/LICENSE
+        quote: "Apache License Version 2.0, January 2004"
+        retrieved: 2026-11-26
+        sha256_local: null
+    parents: []
+    notes: "kod benchmarku; nie dotyczy danych"
+  - id: changemamba_code
+    kind: code
+    license_ids: ["UNKNOWN"]
+    license_file: third_party/ChangeMamba/LICENSE
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    evidence: []
+    parents: []
+    notes: "license_ids odczytywane z third_party/ChangeMamba/LICENSE; brak pliku -> UNKNOWN"
