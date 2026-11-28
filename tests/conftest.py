@@ -57,3 +57,27 @@ def subprocess_env() -> dict[str, str]:
 def python() -> str:
     """Current interpreter."""
     return sys.executable
+
+
+@pytest.fixture(scope="session")
+def synth_tiles(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Session-wide synthetic Stage 1 output (32 px tiles, several shards, stats.json, meta/ inside).
+
+    Treat as read-only; copy it before modifying files.
+    """
+    from bright_synth import EventSpec, make_synth_bright, run_pipeline
+
+    events = {
+        "alpha-quake": EventSpec("earthquake", 4, 3, origin=(500000.0, 5000000.0)),
+        "gamma-fire": EventSpec("wildfire", 3, 3, origin=(600000.0, 5100000.0)),
+        "delta-quake": EventSpec("earthquake", 2, 1, origin=(700000.0, 5200000.0)),
+        "eps-fire": EventSpec("wildfire", 1, 2, origin=(710000.0, 5200000.0)),
+        "zeta-war": EventSpec("conflict", 2, 1, origin=(720000.0, 5200000.0)),
+    }
+    root = tmp_path_factory.mktemp("synth_tiles")
+    sb = make_synth_bright(root, events, config_overrides={"shard_target_gb": 0.00005, "include_restricted": True})
+    run_pipeline(sb)
+    (sb.tiles_dir / "meta").mkdir(exist_ok=True)
+    for f in sb.meta_dir.iterdir():
+        (sb.tiles_dir / "meta" / f.name).write_bytes(f.read_bytes())
+    return sb.tiles_dir
