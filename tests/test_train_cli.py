@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -131,3 +132,38 @@ def test_base_cfg_matches_train_a_keys(repo_root: Path) -> None:
     train_a = yaml.safe_load((repo_root / "configs" / "train_A.yaml").read_text(encoding="utf-8"))
     assert set(BASE_CFG) <= set(train_a)
     assert "bldg_prior" not in train_a and "class_weights" not in train_a
+
+
+def test_short_modes_shorten_warmup(synth_tiles: Path, tmp_path: Path) -> None:
+    cfg = write_train_config(tmp_path, synth_tiles, warmup_iters=500)
+    run = tmp_path / "run"
+    assert main(train_args(cfg, run, "--overfit", "--max-iters", "20")) in (0, 8)
+    resolved = yaml.safe_load((run / "config_resolved.yaml").read_text(encoding="utf-8"))
+    assert resolved["warmup_iters"] == 2 and resolved["max_iters"] == 20 and resolved["mode"] == "overfit"
+    lrs = [json.loads(x)["lr"] for x in (run / "metrics.jsonl").read_text(encoding="utf-8").splitlines() if json.loads(x)["type"] == "train"]
+    assert lrs and max(lrs[0]) > 1e-5  # past the warm-up after 5 iterations
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process-group SIGTERM semantics (Kaggle / timeout) are POSIX")
+def test_group_sigterm_with_workers_is_graceful(synth_tiles: Path, tmp_path: Path, python: str, subprocess_env: dict[str, str]) -> None:
+    import signal
+    import subprocess
+    import time
+
+    cfg = write_train_config(tmp_path, synth_tiles, max_iters=100000, log_every=1)
+    run = tmp_path / "run"
+    args = [python, "-m", "dmgcd.train", "--config", str(cfg), "--run-dir", str(run), "--seed", "0", "--device", "cpu", "--cpu-debug", "--num-workers", "2"]
+    proc = subprocess.Popen(args, env=subprocess_env, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        end = time.monotonic() + 240
+        while not ((run / "metrics.jsonl").is_file() and (run / "metrics.jsonl").read_text(encoding="utf-8").count("\n") >= 3):
+            assert proc.poll() is None and time.monotonic() < end, "training did not start"
+            time.sleep(0.2)
+        os.killpg(proc.pid, signal.SIGTERM)  # like Kaggle at session end: main process AND workers
+        out, _ = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0, out[-3000:]
+    state = json.loads((run / "run_state.json").read_text(encoding="utf-8"))
+    assert state["status"] == "interrupted" and (run / "last.pt").is_file()

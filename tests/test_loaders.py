@@ -56,3 +56,19 @@ def test_train_loader_two_spawn_workers(synth_tiles: Path) -> None:
     assert loader.num_workers == 2 and loader.persistent_workers
     batches = list(itertools.islice(iter(loader), 6))
     assert all(b["pre"].shape == (4, 3, 32, 32) for b in batches)
+
+
+def test_workers_ignore_shutdown_signals() -> None:
+    """Kaggle signals the whole process group; a worker dying on SIGTERM would crash the main process."""
+    import signal
+
+    from dmgcd.data.loaders import ignore_shutdown_signals
+
+    names = [n for n in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    saved = {n: signal.getsignal(getattr(signal, n)) for n in names}
+    try:
+        assert ignore_shutdown_signals() == names
+        assert all(signal.getsignal(getattr(signal, n)) is signal.SIG_IGN for n in names)
+    finally:
+        for n, h in saved.items():
+            signal.signal(getattr(signal, n), h)

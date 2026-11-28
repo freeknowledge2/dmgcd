@@ -3,14 +3,15 @@
 ``num_workers = cfg.num_workers if set else max(1, cpu_count_effective() // procs_per_node)`` (Kaggle:
 4 CPUs shared by two training processes -> 2 workers each). With workers: ``persistent_workers``,
 ``prefetch_factor``, ``pin_memory`` only when CUDA exists, ``spawn`` context on Windows. Each worker runs
-:func:`worker_init` (``cv2.setNumThreads(0)``, ``torch.set_num_threads(1)``, seed
-``base + rank*1000 + worker_id`` for numpy/random/torch).
+:func:`worker_init` (SIGINT/SIGTERM/SIGBREAK ignored, ``cv2.setNumThreads(0)``, ``torch.set_num_threads(1)``,
+seed ``base + rank*1000 + worker_id`` for numpy/random/torch).
 """
 
 from __future__ import annotations
 
 import functools
 import random
+import signal
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from dmgcd.data.dataset import BrightTileDataset
 from dmgcd.data.samplers import InfiniteWeightedSampler, ShardedEvalSampler, tile_weights
 from dmgcd.platform_utils import cpu_count_effective, is_windows
 
-__all__ = ["LoaderSpec", "resolve_num_workers", "worker_init", "build_train_loader", "build_eval_loader", "to_device"]
+__all__ = ["LoaderSpec", "resolve_num_workers", "WORKER_IGNORED_SIGNALS", "ignore_shutdown_signals", "worker_init", "build_train_loader", "build_eval_loader", "to_device"]
 
 
 @dataclass
@@ -52,10 +53,30 @@ def resolve_num_workers(configured: int | None, procs_per_node: int) -> int:
     return max(1, cpu_count_effective() // max(1, procs_per_node))
 
 
+WORKER_IGNORED_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+
+def ignore_shutdown_signals() -> list[str]:
+    """Make the current process ignore SIGINT / SIGTERM / SIGBREAK (whichever exist).
+
+    Kaggle (and ``timeout``) signal the whole process group at session end. A worker that dies on that
+    signal makes PyTorch raise ``DataLoader worker ... killed by signal`` in the main process before it
+    can write ``last.pt``; workers therefore ignore these signals and only the main process handles them
+    (it stops the workers when it exits).
+    """
+    names = []
+    for name in WORKER_IGNORED_SIGNALS:
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+            names.append(name)
+    return names
+
+
 def worker_init(worker_id: int, base_seed: int, rank: int) -> None:
-    """DataLoader worker initialiser: single-threaded decoding and per-worker seeds."""
+    """DataLoader worker initialiser: shutdown signals ignored, single-threaded decoding, per-worker seeds."""
     import cv2
 
+    ignore_shutdown_signals()
     cv2.setNumThreads(0)
     torch.set_num_threads(1)
     seed = int(base_seed) + int(rank) * 1000 + int(worker_id)

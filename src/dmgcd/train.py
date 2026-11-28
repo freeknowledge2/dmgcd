@@ -314,8 +314,8 @@ def _derived(cfg: TrainConfig, run_dir: Path, dist: _Dist) -> dict[str, Any]:
     return data
 
 
-def _lr_lambda(base_lr: float, cfg: TrainConfig, max_iters: int):  # noqa: ANN202 - closure for LambdaLR
-    warm = cfg.warmup_iters
+def _lr_lambda(base_lr: float, cfg: TrainConfig, max_iters: int, warmup_iters: int):  # noqa: ANN202 - closure for LambdaLR
+    warm = int(warmup_iters)
     floor = cfg.min_lr / base_lr
 
     def f(step: int) -> float:
@@ -327,7 +327,7 @@ def _lr_lambda(base_lr: float, cfg: TrainConfig, max_iters: int):  # noqa: ANN20
     return f
 
 
-def _optimizer(model: nn.Module, cfg: TrainConfig, lr_mult: float, max_iters: int) -> tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LambdaLR]:
+def _optimizer(model: nn.Module, cfg: TrainConfig, lr_mult: float, max_iters: int, warmup_iters: int) -> tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LambdaLR]:
     groups: dict[tuple[bool, bool], list[nn.Parameter]] = {(e, d): [] for e in (True, False) for d in (True, False)}
     for name, p in model.named_parameters():
         if not p.requires_grad:
@@ -342,7 +342,7 @@ def _optimizer(model: nn.Module, cfg: TrainConfig, lr_mult: float, max_iters: in
         lr = (cfg.lr_encoder if is_enc else cfg.lr_rest) * lr_mult
         param_groups.append({"params": params, "lr": lr, "weight_decay": cfg.weight_decay if decay else 0.0,
                              "name": f"{'encoder' if is_enc else 'rest'}_{'decay' if decay else 'no_decay'}"})
-        lambdas.append(_lr_lambda(lr, cfg, max_iters))
+        lambdas.append(_lr_lambda(lr, cfg, max_iters, warmup_iters))
     opt = torch.optim.AdamW(param_groups)
     return opt, torch.optim.lr_scheduler.LambdaLR(opt, lambdas)
 
@@ -438,7 +438,7 @@ class _Trainer:
         if self.dist.enabled:
             self.model = nn.parallel.DistributedDataParallel(self.model, device_ids=[self.dist.local_rank], gradient_as_bucket_view=True)
         self.criterion = DamageLoss(dmg_class_weights=torch.tensor(derived["class_weights"]), w_loc=cfg.w_loc, w_dmg=cfg.w_dmg).to(self.device)
-        self.optimizer, self.scheduler = _optimizer(self.model, cfg, self.lr_mult, self.max_iters)
+        self.optimizer, self.scheduler = _optimizer(self.model, cfg, self.lr_mult, self.max_iters, int(self.resolved["warmup_iters"]))
         self.scaler = torch.amp.GradScaler("cuda") if self.cuda else None
 
         aug_cfg = load_aug_config(cfg.path(cfg.aug))  # type: ignore[arg-type]
@@ -704,9 +704,7 @@ class _Trainer:
             if self.step % 50 == 0:
                 self.write_state("running")
         if self.last_eval_step != self.step:
-            self.eval_and_save()
-        else:
-            self.save("last.pt")
+            self.eval_and_save()  # also writes last.pt
         self.write_state("completed")
         return "completed"
 
@@ -789,8 +787,9 @@ def _preflight(cfg: TrainConfig, args: argparse.Namespace, run_dir: Path) -> Non
     require_free_gb(run_dir, 2)
 
 
-def _resolved(merged: dict[str, Any], args: argparse.Namespace, run_dir: Path) -> dict[str, Any]:
+def _resolved(merged: dict[str, Any], args: argparse.Namespace, run_dir: Path, cfg: TrainConfig) -> dict[str, Any]:
     r = dict(merged)
+    r["warmup_iters"] = int(cfg.warmup_iters)
     if args.smoke:
         r["max_iters"], r["eval_every"] = SMOKE["max_iters"], SMOKE["eval_every"]
     if args.overfit:
@@ -803,6 +802,9 @@ def _resolved(merged: dict[str, Any], args: argparse.Namespace, run_dir: Path) -
         r["max_iters"] = int(args.max_iters)
     if args.overfit:
         r["eval_every"] = int(r["max_iters"])
+    if args.overfit or args.smoke:
+        # short runs: the full-run warm-up (500 it) would keep the LR below its peak for the whole run
+        r["warmup_iters"] = min(int(r["warmup_iters"]), int(r["max_iters"]) // 10)
     r.update({
         "seed": int(args.seed), "mode": "overfit" if args.overfit else ("smoke" if args.smoke else "full"),
         "run_dir": str(run_dir), "device": str(args.device), "num_workers": args.num_workers,
@@ -866,7 +868,7 @@ def _run(cfg: TrainConfig, merged: dict[str, Any], args: argparse.Namespace, run
             log.info("run in %s already completed at step %s: nothing to do", run_dir, prev.get("step"))
             return CliResult(status="completed", details={"already_completed": True, "run_state": prev},
                              summary=[f"train: {run_dir} already completed (step {prev.get('step')})"])
-    resolved = _resolved(merged, args, run_dir)
+    resolved = _resolved(merged, args, run_dir, cfg)
     for p, what in ((cfg.manifest_path(), "manifest"), (cfg.splits_path(), "splits file"), (cfg.stats_path(), "stats.json")):
         if not p.is_file():
             raise DataIntegrityError(f"{what} not found: {p}", context={"path": str(p)})
