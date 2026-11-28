@@ -48,14 +48,22 @@ def _sync(device: torch.device) -> None:
 
 
 def measure_throughput(loader: Any, *, batches: int, warmup: int, repeats: int, aug: GpuPairAugment | None, device: torch.device) -> dict[str, Any]:
-    """Tiles/s over ``batches`` batches after ``warmup``, ``repeats`` times; returns runs and the median."""
+    """Tiles/s over ``batches`` batches after ``warmup``, ``repeats`` times; returns runs and the median.
+
+    The warmup phase (worker start-up plus the first, possibly cold, reads) is timed separately as
+    ``warmup_s`` / ``warmup_tiles_per_s``.
+    """
     runs = []
+    t_warm = time.perf_counter()
     it = iter(loader)
+    n_warm = 0
     for _ in range(warmup):
         b = next(it)
+        n_warm += int(b["pre"].shape[0])
         if aug is not None:
             aug(to_device(b, device), train=True)
     _sync(device)
+    warmup_s = time.perf_counter() - t_warm
     for _ in range(repeats):
         n = 0
         t0 = time.perf_counter()
@@ -66,7 +74,14 @@ def measure_throughput(loader: Any, *, batches: int, warmup: int, repeats: int, 
                 aug(to_device(b, device), train=True)
         _sync(device)
         runs.append(n / (time.perf_counter() - t0))
-    return {"runs_tiles_per_s": runs, "median_tiles_per_s": statistics.median(runs), "batches": batches, "warmup": warmup}
+    return {
+        "runs_tiles_per_s": runs,
+        "median_tiles_per_s": statistics.median(runs),
+        "batches": batches,
+        "warmup": warmup,
+        "warmup_s": warmup_s,
+        "warmup_tiles_per_s": n_warm / warmup_s if warmup_s > 0 and n_warm else None,
+    }
 
 
 def normalized_channel_stats(loader: Any, aug: GpuPairAugment, device: torch.device, batches: int) -> dict[str, Any]:
@@ -265,7 +280,7 @@ def main(argv: list[str]) -> CliResult:
     t = report["throughput"]
     summary = [
         f"smoke_data: {report['status']} on {report['device']}",
-        *[f"  {k}: {v['median_tiles_per_s']:.1f} tiles/s" for k, v in t.items()],
+        *[f"  {k}: {v['median_tiles_per_s']:.1f} tiles/s (warmup {v['warmup']} batches in {v['warmup_s']:.1f} s)" for k, v in t.items()],
         f"  checks: {report['checks']}",
         f"  -> {Path(args.out) / 'smoke_report.json'}, {Path(args.out) / 'grid.png'}",
     ]
