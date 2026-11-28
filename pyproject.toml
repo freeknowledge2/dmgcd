@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4", "pytest-timeout>=2.2"]
+dev = ["pytest>=7.4", "pytest-timeout>=2.2", "scikit-learn>=1.3"]
 geo = ["rasterio>=1.3", "shapely>=2.0", "pyproj"]
 
 [tool.setuptools.dynamic]

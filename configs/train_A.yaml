@@ -1,0 +1,31 @@
+# Baseline A: Pseudo-Siamese U-Net, timm ResNet-34 x2 (pre RGB, post SAR), concat fusion, GroupNorm decoder.
+# Schema: dmgcd.train.TrainConfig. Base config of the Stage 4 train_B_*.yaml files.
+# bldg_prior and class_weights are NOT configuration: train.py derives them from the train manifest into
+# <run_dir>/derived.json on the first start (putting them here is a ConfigMismatchError, exit 6).
+model: siamese_unet
+encoder: resnet34
+pretrained: true
+shared_encoder: false
+fusion: concat
+batch_size: 8
+max_iters: 25000
+eval_every: 1000
+log_every: 50
+checkpoint_every_min: 15.0
+clip_grad: 1.0
+w_loc: 1.0
+w_dmg: 1.0
+lr_encoder: 1.0e-4
+lr_rest: 3.0e-4
+weight_decay: 1.0e-4
+warmup_iters: 500
+min_lr: 1.0e-6
+track: research
+sources: ["bright:@rcore", "timm_imagenet_weights"]
+ddp: false
+splits: {train: [train], val: [val_iid]}
+tiles_root: /kaggle/input/datasets/johnberret/bright-tiles-512-v1/tiles   # Kaggle mount (see configs/datasets/)
+manifest: null            # -> <tiles_root>/manifest_tiles.parquet
+stats: null               # -> <tiles_root>/stats.json
+splits_file: null         # -> <tiles_root>/meta/splits_bright.yaml
+aug: configs/aug.yaml

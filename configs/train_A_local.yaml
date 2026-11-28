@@ -1,0 +1,10 @@
+# Local CPU-debug variant of train_A on the Stage 1 mini-run tiles (work/tiles: 80 train tiles, no val_iid,
+# so validation runs on train — CPU plumbing check only, never a model selection run).
+base: train_A.yaml
+pretrained: false
+encoder: resnet18
+sources: ["bright:@rcore"]
+batch_size: 2
+splits: {train: [train], val: [train]}
+tiles_root: work/tiles
+splits_file: work/bright/meta/splits_bright.yaml
