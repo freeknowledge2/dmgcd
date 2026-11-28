@@ -40,7 +40,7 @@ from dmgcd.checkpoint import (
     save_checkpoint,
 )
 from dmgcd.config import dataclass_from_dict, load_config_dict, save_resolved_config
-from dmgcd.data.augmentations import GpuPairAugment, load_aug_config
+from dmgcd.data.augmentations import CpuGeomCfg, GpuPairAugment, load_aug_config
 from dmgcd.data.loaders import LoaderSpec, build_eval_loader, build_train_loader, to_device
 from dmgcd.data.prewarm import prewarm_tiles
 from dmgcd.data.tables import read_parquet
@@ -445,6 +445,10 @@ class _Trainer:
         aug_cfg.loader.batch_size = cfg.batch_size
         if args.num_workers is not None:
             aug_cfg.loader.num_workers = int(args.num_workers)
+        if args.overfit:
+            # "no augmentation" must include the CPU flips/rot90 of the train loader, otherwise the model sees
+            # 8 tiles x 8 orientations while the gate evaluates the original orientation
+            aug_cfg.cpu_geom = CpuGeomCfg(p_hflip=0.0, p_vflip=0.0, rot90=False)
         self.aug_cfg = aug_cfg
         stats = json.loads(cfg.stats_path().read_text(encoding="utf-8"))
         manifest = cfg.manifest_path()

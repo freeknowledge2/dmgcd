@@ -81,10 +81,36 @@ def test_dynamic_dtypes_and_aug_flags(synth_tiles: Path, tmp_path: Path, spies: 
 
 def test_overfit_mode_uses_no_augmentation(synth_tiles: Path, tmp_path: Path, spies: dict[str, list[Any]]) -> None:
     cfg = write_train_config(tmp_path, synth_tiles)
-    code = main(train_args(cfg, tmp_path / "run", "--overfit", "--max-iters", "2"))
+    import dmgcd.data.dataset as ds_mod
+
+    geom_cfgs: list[Any] = []
+    orig_geom = ds_mod.geom_augment
+
+    def geom_spy(pre: Any, post: Any, mask: Any, rng: Any, cfg: Any) -> Any:
+        geom_cfgs.append(cfg)
+        return orig_geom(pre, post, mask, rng, cfg)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(ds_mod, "geom_augment", geom_spy)
+    try:
+        code = main(train_args(cfg, tmp_path / "run", "--overfit", "--max-iters", "2"))
+    finally:
+        monkeypatch.undo()
     assert code in (0, 8)  # 2 iterations cannot pass the overfit gate; only the wiring is checked here
     assert spies["aug"] and not any(t for t, _ in spies["aug"])
     assert all(p == torch.float32 for p, _, _ in spies["model"])
+    assert geom_cfgs and all(c.p_hflip == 0.0 and c.p_vflip == 0.0 and not c.rot90 for c in geom_cfgs)
+
+
+def test_normal_training_keeps_cpu_geometry(synth_tiles: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dmgcd.data.dataset as ds_mod
+
+    geom_cfgs: list[Any] = []
+    orig_geom = ds_mod.geom_augment
+    monkeypatch.setattr(ds_mod, "geom_augment", lambda pre, post, mask, rng, cfg: (geom_cfgs.append(cfg), orig_geom(pre, post, mask, rng, cfg))[1])
+    cfg = write_train_config(tmp_path, synth_tiles, max_iters=2)
+    assert main(train_args(cfg, tmp_path / "run")) == 0
+    assert geom_cfgs and all(c.p_hflip == 0.5 and c.rot90 for c in geom_cfgs)
 
 
 def test_bypassing_gpu_aug_is_a_type_error(synth_tiles: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
