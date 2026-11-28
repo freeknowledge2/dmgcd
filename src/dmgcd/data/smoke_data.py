@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from torch.utils.data import DataLoader, Subset
 
 from dmgcd.data.augmentations import AugConfig, GpuPairAugment, load_aug_config
 from dmgcd.data.loaders import LoaderSpec, build_eval_loader, build_train_loader, to_device
@@ -34,7 +35,7 @@ from dmgcd.io_utils import atomic_write_bytes, atomic_write_json
 from dmgcd.logging_utils import setup_logging
 from dmgcd.platform_utils import project_root
 
-__all__ = ["THROUGHPUT_GATE", "measure_throughput", "normalized_channel_stats", "render_grid", "run_smoke", "main"]
+__all__ = ["THROUGHPUT_GATE", "measure_throughput", "random_subset_loader", "normalized_channel_stats", "render_grid", "run_smoke", "main"]
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,13 @@ def measure_throughput(loader: Any, *, batches: int, warmup: int, repeats: int, 
         "warmup_s": warmup_s,
         "warmup_tiles_per_s": n_warm / warmup_s if warmup_s > 0 and n_warm else None,
     }
+
+
+def random_subset_loader(dataset: Any, n_tiles: int, batch_size: int, seed: int) -> DataLoader:
+    """Single-process loader over ``n_tiles`` tiles drawn uniformly without replacement (seeded)."""
+    n = min(int(n_tiles), len(dataset))
+    idx = torch.randperm(len(dataset), generator=torch.Generator().manual_seed(int(seed)))[:n].sort().values.tolist()
+    return DataLoader(Subset(dataset, idx), batch_size=batch_size, shuffle=False, num_workers=0)
 
 
 def normalized_channel_stats(loader: Any, aug: GpuPairAugment, device: torch.device, batches: int) -> dict[str, Any]:
@@ -222,10 +230,13 @@ def run_smoke(
         "shift_max": max(moved) if moved else 0.0,
     }
 
-    # normalisation check without augmentation (stats.json for both pre and post)
+    # normalisation check without augmentation (stats.json for both pre and post) on a uniformly random
+    # tile subset: the eval loader walks the manifest in order, so its first batches come from one event
     stat_aug = GpuPairAugment(cfg, stats, use_imagenet_norm=False, seed=seed, device=dev)
-    norm = normalized_channel_stats(probe, stat_aug, dev, batches=stat_batches)
-    del probe
+    norm_loader = random_subset_loader(probe.dataset, stat_batches * cfg.loader.eval_batch_size, cfg.loader.eval_batch_size, seed)
+    norm = normalized_channel_stats(norm_loader, stat_aug, dev, batches=stat_batches)
+    norm["sample"] = "uniform_random_tiles"
+    del probe, norm_loader
     means = norm["pre"]["mean"] + norm["post"]["mean"]
     stds = norm["pre"]["std"] + norm["post"]["std"]
     report["normalization_no_aug"] = norm

@@ -58,6 +58,17 @@ def test_split_guards(synth_tiles: Path) -> None:
         _ds(synth_tiles, ["holdout"])
 
 
+@pytest.mark.parametrize("bad", [4, 7, 128, 254])
+def test_decode_tile_fast_mask_check(bad: int) -> None:
+    pre = cv2.imencode(".png", np.zeros((8, 8, 3), np.uint8))[1].tobytes()
+    post = cv2.imencode(".png", np.zeros((8, 8), np.uint8))[1].tobytes()
+    ok = np.array([[0, 1, 2, 3, 255, 0, 0, 0]] * 8, np.uint8)
+    decode_tile(pre, post, cv2.imencode(".png", ok)[1].tobytes(), "t", 8)
+    ok[3, 3] = bad
+    with pytest.raises(DataIntegrityError, match=rf"mask values \[{bad}\]"):
+        decode_tile(pre, post, cv2.imencode(".png", ok)[1].tobytes(), "t", 8)
+
+
 def test_bad_mask_value_and_missing_member(synth_tiles: Path, tmp_path: Path) -> None:
     tiles = tmp_path / "tiles"
     shutil.copytree(synth_tiles, tiles)
