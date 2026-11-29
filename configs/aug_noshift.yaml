@@ -1,0 +1,5 @@
+# Stage 4 ablation "A_noshift": train_A without the post-only misregistration augmentation
+# (no sub-pixel shift, rotation or scale of the SAR image). The plan's `misregistration: {enable: false}`
+# is expressed in the AugConfig schema (dmgcd.data.augmentations.MisregCfg) as p = 0 and max_shift_px = 0.
+base: aug.yaml
+misreg: {p: 0.0, max_shift_px: 0.0}

@@ -1,0 +1,12 @@
+# Model B (fallback of ChangeMamba, decided by `python -m dmgcd.model_b_gate`): CrossAttn-UNet,
+# timm ConvNeXt-Tiny x2 (pre RGB, post SAR) + stem skips, concat fusion at 1/2..1/8, bidirectional
+# cross attention at 1/16 and 1/32, GroupNorm decoder. Lists replace the base lists (sources).
+# batch_size / ddp may be overridden by run_matrix from reports/model_b.json (--override, part of config_hash).
+base: train_A.yaml
+model: crossattn_unet
+encoder: convnext_tiny
+pretrained: true
+track: research
+sources: ["bright:@rcore", "timm_imagenet_weights"]
+batch_size: 8
+ddp: false

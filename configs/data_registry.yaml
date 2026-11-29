@@ -272,7 +272,7 @@ entries:
     commercial_ok: unknown
     research_ok: true
     commercial_candidate: false
-    timm_models: [resnet34]
+    timm_models: [resnet34, convnext_tiny]   # Baseline A encoder, Model B (CrossAttn-UNet) encoder
     evidence:
       - url: https://huggingface.co/timm
         quote: "DO WERYFIKACJI: licencja per model w pretrained_cfg; wagi ImageNet-1k"

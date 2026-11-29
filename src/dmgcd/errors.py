@@ -35,6 +35,7 @@ from typing import Any, Callable, Mapping, Sequence
 __all__ = [
     "DmgcdError",
     "EnvironmentPreconditionError",
+    "ModelUnavailableError",
     "DataIntegrityError",
     "DataLeakError",
     "LicenseTrackError",
@@ -88,6 +89,13 @@ class DmgcdError(Exception):
 
 class EnvironmentPreconditionError(DmgcdError):
     """Platform/hardware/precision-lock precondition not met (exit 2)."""
+
+    exit_code = 2
+
+
+class ModelUnavailableError(EnvironmentPreconditionError):
+    """An optional model (ChangeMamba) cannot be built in this environment: missing third-party code,
+    unpinned commit or a failed kernel gate (exit 2)."""
 
     exit_code = 2
 

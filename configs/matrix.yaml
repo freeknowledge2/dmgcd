@@ -1,0 +1,20 @@
+# Stage 4 run matrix (python -m dmgcd.run_matrix --matrix configs/matrix.yaml --runs-root <dir>).
+# Schema: dmgcd.run_matrix.MatrixConfig. Run directories are <runs-root>/<name>.
+# A_r34_s0 / A_r34_s1 were trained in Kaggle version #6 (config train_A.yaml, seeds 0/1): with their
+# directories present (--state-from-input) and an equal config_hash they are reused, not retrained.
+# config "@model_b" = the config and batch overrides chosen by model_b_gate (reports/model_b.json).
+model_b: reports/model_b.json
+eval_splits: [val_iid, test_iid, ood_test]
+eval_checkpoints: [best, last]
+min_start_min: 25.0        # no new training job when less session time is left
+budget_reserve_min: 10.0   # every job gets --time-budget-h = remaining - this
+num_slots: 2
+workers_per_proc: 2
+jobs:
+  - {name: A_r34_s0, config: configs/train_A.yaml, seed: 0}
+  - {name: A_r34_s1, config: configs/train_A.yaml, seed: 1}
+  - {name: A_r34_s2, config: configs/train_A.yaml, seed: 2}
+  - {name: B_s0, config: "@model_b", seed: 0}
+  - {name: B_s1, config: "@model_b", seed: 1}
+  - {name: B_s2, config: "@model_b", seed: 2}
+  - {name: A_noshift_s0, config: configs/train_A_noshift.yaml, seed: 0}

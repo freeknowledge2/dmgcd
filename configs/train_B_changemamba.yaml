@@ -1,0 +1,11 @@
+# Model B when the sm_75 kernel gate is binding and PASS (reports/kernel_gate.json): ChangeMamba BDA from
+# third_party/ChangeMamba pinned to third_party/CHANGEMAMBA_COMMIT. Currently NOT active: the Stage 0 gate
+# failed (compile_timeout), model_b_gate selects crossattn_unet.
+base: train_A.yaml
+model: changemamba
+pretrained: true
+track: research
+sources: ["bright:@rcore", "changemamba_code", "changemamba_vmamba_weights"]
+batch_size: 8
+ddp: false
+output_map: null   # wypełnia agent po inspekcji klasy modelu w third_party (patrz changemamba_wrapper); null przy model=changemamba → ConfigMismatchError (6)

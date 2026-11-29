@@ -1,0 +1,40 @@
+model: siamese_unet
+encoder: resnet34
+pretrained: true
+shared_encoder: false
+fusion: concat
+batch_size: 8
+max_iters: 25000
+eval_every: 1000
+log_every: 50
+checkpoint_every_min: 15.0
+clip_grad: 1.0
+w_loc: 1.0
+w_dmg: 1.0
+lr_encoder: 0.0001
+lr_rest: 0.0003
+weight_decay: 0.0001
+warmup_iters: 500
+min_lr: 1.0e-06
+track: research
+sources:
+- bright:@rcore
+- timm_imagenet_weights
+ddp: false
+splits:
+  train:
+  - train
+  val:
+  - val_iid
+tiles_root: /kaggle/input/datasets/johnberret/bright-tiles-512-v1/tiles
+manifest: null
+stats: null
+splits_file: null
+aug: configs/aug.yaml
+seed: 1
+mode: full
+run_dir: /kaggle/working/runs/A_r34_s1
+device: cuda:0
+num_workers: 2
+procs_per_node: 2
+time_budget_h: 11.25

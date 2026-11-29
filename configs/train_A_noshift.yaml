@@ -1,0 +1,3 @@
+# Stage 4 ablation: Baseline A trained without misregistration augmentation (seed 0 only, n=1).
+base: train_A.yaml
+aug: configs/aug_noshift.yaml

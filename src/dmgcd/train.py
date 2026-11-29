@@ -66,7 +66,7 @@ from dmgcd.platform_utils import is_windows, project_root, register_shutdown_han
 from dmgcd.precision import load_precision_lock, lock_path, read_lock
 from dmgcd.seed import seed_everything
 
-__all__ = ["SplitsCfg", "TrainConfig", "OVERRIDE_KEYS", "DERIVED_KEYS", "FORBIDDEN_SPLITS", "load_train_config", "main"]
+__all__ = ["SplitsCfg", "TrainConfig", "OVERRIDE_KEYS", "DERIVED_KEYS", "FORBIDDEN_SPLITS", "load_train_config", "run_config_hash", "main"]
 
 log = logging.getLogger(__name__)
 
@@ -124,6 +124,10 @@ class TrainConfig:
     stats: str | None = None
     splits_file: str | None = None
     aug: str = "configs/aug.yaml"
+    # Model B only (Stage 4): ChangeMamba output mapping / constructor kwargs; absent from train_A.yaml,
+    # so the merged dict (and the config_hash) of Baseline A runs is unchanged
+    output_map: dict[str, dict[str, Any]] | None = None
+    model_kwargs: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         problems = []
@@ -815,6 +819,31 @@ def _resolved(merged: dict[str, Any], args: argparse.Namespace, run_dir: Path, c
         "procs_per_node": int(args.procs_per_node), "time_budget_h": float(args.time_budget_h),
     })
     return r
+
+
+def run_config_hash(config: Path, seed: int, overrides: list[str] | None = None) -> tuple[str, dict[str, Any]]:
+    """``config_hash`` that ``python -m dmgcd.train --config <config> --seed <seed> [--override ...]`` (full mode)
+    records in ``final_report.json`` / its checkpoints, computed without training.
+
+    Uses the very same path as :func:`main` (argument defaults, :func:`load_train_config`,
+    :func:`_resolved`, :func:`dmgcd.checkpoint.config_hash` with the precision lock), so ``run_matrix``
+    recognises finished runs — e.g. the Baseline A runs of Kaggle version #6 — by hash equality.
+
+    Returns:
+        ``(hash, resolved_config)``.
+
+    Raises:
+        ConfigMismatchError: invalid config or override; FileNotFoundError: manifest / splits file missing.
+    """
+    overrides = list(overrides or [])
+    argv = ["--config", str(config), "--run-dir", "run_matrix", "--seed", str(int(seed)), "--device", "cuda:0"]
+    for item in overrides:
+        argv += ["--override", item]
+    args = _parse_args(argv)
+    cfg, merged = load_train_config(Path(config), overrides)
+    resolved = _resolved(merged, args, Path(args.run_dir), cfg)
+    amp = read_lock()["amp_dtype"] if lock_path().is_file() else None
+    return config_hash(resolved, cfg.manifest_path(), cfg.splits_path(), amp), resolved
 
 
 def _prepare_resume(args: argparse.Namespace, run_dir: Path) -> Path | None:
