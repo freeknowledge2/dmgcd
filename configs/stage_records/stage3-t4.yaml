@@ -1,0 +1,74 @@
+# Reference record of the Stage 3 exit check on Kaggle 2xT4 (plan v2.2, "Etap 3: warunek przejścia").
+# Sources: notebook outputs and logs of the T4 runs listed below (copies in C:\dev\_kaggle_stage).
+# The run directories live in the Kaggle notebook output johnberret/notebook0ff482273e (runs/A_r34_s0, runs/A_r34_s1);
+# configs/matrix.yaml reuses them in Stage 4 only while configs/train_A.yaml keeps the same config_hash.
+recorded_at: 2026-11-29
+platform: {accelerator: "GPU T4 x2", gpu: "Tesla T4 sm_75"}
+exit_condition:
+  overfit:
+    status: PASS
+    code_commit: 18a4957
+    run_utc: "2026-11-28T22:46:08Z"
+    tiles: 8
+    iters: 300
+    thresholds: {f1_loc: 0.9, f1_dmg: 0.7}
+    result: {f1_loc: 0.9687, f1_dmg: 0.9649, score: 0.9660, mIoU_4: 0.9153}
+    note: "first attempt (b257cf2, 22:07 UTC) failed with F1_loc 0.882 because the train loader still flipped/rotated the 8 tiles; fixed in 18a4957"
+  resume_cpu_bitwise:
+    status: PASS
+    evidence: tests/test_checkpoint_resume.py (Windows, CPU, cross-process)
+  resume_gpu:
+    status: PASS
+    code_commit: b257cf2
+    evidence: "tests/test_train_gpu.py::test_gpu_resume_continuity PASSED; group SIGTERM -> status interrupted at step 125 -> --resume auto -> completed"
+  full_run_seed0:
+    status: PASS
+    run: A_r34_s0
+  skipped_ratio:
+    status: PASS
+    threshold: 0.001
+    result: {A_r34_s0: 0.00044, A_r34_s1: 0.00048}
+full_runs:
+  source_notebook: johnberret/notebook0ff482273e   # Kaggle version 6, launch_two on 2xT4
+  code: {kaggle_dataset: johnberret/dmgcd-code, version: 9, commit: 18a4957}
+  config: configs/train_A.yaml
+  runs:
+    A_r34_s0:
+      seed: 0
+      status: completed
+      step: 25000
+      best: {score: 0.6496, step: 8000, split: val_iid, F1_loc: 0.8671, F1_dmg: 0.5564}
+      last: {score: 0.5769, F1_loc: 0.8838, F1_dmg: 0.4454, mIoU_4: 0.5291}
+      wall_h: 3.45
+      img_s: 17.88
+      data_wait_frac: 0.00076
+      non_finite_total: 0
+      config_hash: 9b996b8cfc09c3dec002f5dc6df390f346e9deb479470532902399f5c5ac2dc2
+    A_r34_s1:
+      seed: 1
+      status: completed
+      step: 25000
+      best: {score: 0.6290, step: 11000, split: val_iid, F1_loc: 0.8766, F1_dmg: 0.5229}
+      last: {score: 0.6223, F1_loc: 0.8848, F1_dmg: 0.5098, mIoU_4: 0.5559}
+      wall_h: 3.45
+      img_s: 17.86
+      data_wait_frac: 0.00075
+      non_finite_total: 0
+      config_hash: 5447f006ed1de00d851a63fa9b06c9a7314508d090f40034fafff581a7c33e01
+  derived:
+    bldg_prior: 0.1923196905402727
+    class_weights: [0.5, 1.546213173991495, 1.0815025873106878]
+    manifest_sha256: e305b7a71a141920edb283bf2145aba4dc958d24d4e4379f5d2c6e1dbc66244e
+  provenance: {track: research, research_ok: true, commercial_ok: false}
+# Accepted deviation from the Stage 2 exit condition (>= 100 tiles/s), approved by the project owner on 2026-11-29.
+stage2_throughput_waiver:
+  approved: true
+  approved_at: 2026-11-29
+  threshold_tiles_s: 100
+  measured_t4:
+    loader_plus_gpu_aug_tiles_s: 68.9   # 2 workers, batch 8; bound by PNG decode on CPU (commit 14926dd)
+    warm_raw_read_tiles_s: 1172
+    cold_read_tiles_s: {threads_16: 16, threads_64: 59}
+  required_tiles_s: 36                  # 2 processes x ~17.9 img/s in the full runs
+  observed_data_wait_frac: 0.00076
+  decision: "keep bright-tiles-512-v1 (no v2 repack): training is GPU-bound with ~1.9x loader headroom"
