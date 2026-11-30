@@ -81,3 +81,19 @@ def synth_tiles(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for f in sb.meta_dir.iterdir():
         (sb.tiles_dir / "meta" / f.name).write_bytes(f.read_bytes())
     return sb.tiles_dir
+
+
+@pytest.fixture(scope="session")
+def stage5_runs(tmp_path_factory: pytest.TempPathFactory, synth_tiles: Path) -> Path:
+    """Runs root with two finished 20-iteration CPU runs ``M_s0`` / ``M_s1`` (best.pt on val_iid, last.pt).
+
+    Treat as read-only; copy a run before modifying it.
+    """
+    from dmgcd.train import main as train_main
+    from train_helpers import train_args, write_train_config
+
+    root = tmp_path_factory.mktemp("stage5_runs")
+    cfg = write_train_config(root / "cfg", synth_tiles, max_iters=20, eval_every=10)
+    for seed in (0, 1):
+        assert train_main(train_args(cfg, root / f"M_s{seed}", seed=seed)) == 0
+    return root
