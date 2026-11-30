@@ -29,6 +29,9 @@
 * ``--state-from-input`` (repeatable; e.g. the mounted output of Kaggle version #6 and of the previous
   matrix session): when ``runs-root`` is empty, copies ``matrix_state.json`` and the run directories of the
   matrix jobs found there; a state that lists a started job without its directory -> ResumeError (6).
+  :func:`discover_state_inputs` finds the usable states under a mount point (e.g. ``/kaggle/input``): a
+  notebook that also keeps a copy of the state elsewhere (``stage4/matrix_state.json``, without run
+  directories) must not pass that copy, or the import stops with ResumeError.
 
 Exit code: 0 when no job failed (also when the session budget left jobs pending/partial: status
 ``incomplete``), otherwise the highest exit code among the failed jobs.
@@ -65,6 +68,7 @@ __all__ = [
     "classify_run_dir",
     "transition_after_exit",
     "import_state",
+    "discover_state_inputs",
     "MatrixRunner",
     "main",
 ]
@@ -267,6 +271,37 @@ def import_state(inputs: list[Path], runs_root: Path, job_names: list[str]) -> d
     if state_from is not None:
         shutil.copy2(state_from, runs_root / STATE_FILE)
     return {"copied": copied, "state_from": str(state_from) if state_from else None, "skipped": None}
+
+
+def discover_state_inputs(root: Path) -> list[Path]:
+    """Directories under ``root`` whose ``matrix_state.json`` :func:`import_state` can use, sorted.
+
+    A state is usable when every job it lists with a status other than ``pending`` has its run directory
+    next to the state file (the check :func:`import_state` applies). A copy of the state saved without the
+    run directories (Kaggle Stage 4 notebook: ``stage4/matrix_state.json`` next to ``runs/``) is skipped
+    with a log line; an unreadable state file is skipped as well (warning from ``_read_json``).
+
+    Args:
+        root: directory searched recursively (e.g. ``/kaggle/input``); a missing root gives ``[]``.
+
+    Returns:
+        The parent directories of the usable state files, to be passed as ``--state-from-input``.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for st_path in sorted(root.rglob(STATE_FILE)):
+        st = _read_json(st_path)
+        if st is None:
+            continue
+        missing = sorted(name for name, js in st.get("jobs", {}).items()
+                         if js.get("status") != "pending" and not (st_path.parent / name).is_dir())
+        if missing:
+            log.info("%s skipped: started jobs without a run directory there: %s", st_path, missing)
+            continue
+        found.append(st_path.parent)
+    return found
 
 
 # ------------------------------------------------------------------------------------------ runner

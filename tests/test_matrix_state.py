@@ -410,3 +410,45 @@ def test_real_gpu_slot_runner_with_dummy_processes(tmp_path: Path, cfg: Path, su
         assert argv[argv.index(flag) + 1] == value
     assert {c["cuda_visible_devices"] for c in calls} <= {"0", "1"}
     assert "dummy train -> completed" in (runs / "T_s0" / "stdout.log").read_text(encoding="utf-8")
+
+
+def _kaggle_session_output(root: Path) -> None:
+    """Layout of a Stage 4 notebook output: runs/ (state + run dirs) and stage4/ (a copy of the state only)."""
+    jobs = {"A_r34_s0": {"status": "done"}, "B_s2": {"status": "partial"}, "A_noshift_s0": {"status": "pending"}}
+    for sub in ("runs", "stage4"):
+        (root / sub).mkdir(parents=True)
+        (root / sub / "matrix_state.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+    for name in ("A_r34_s0", "B_s2"):
+        (root / "runs" / name).mkdir()
+        (root / "runs" / name / "run_state.json").write_text("{}", encoding="utf-8")
+
+
+def test_discover_state_inputs_skips_the_state_copy_without_run_dirs(tmp_path: Path) -> None:
+    mount = tmp_path / "input"
+    prev = mount / "notebooks" / "user" / "nb"
+    _kaggle_session_output(prev)
+    (mount / "broken").mkdir(parents=True)
+    (mount / "broken" / "matrix_state.json").write_text("{not json", encoding="utf-8")
+    found = rm.discover_state_inputs(mount)
+    assert found == [prev / "runs"]
+    # the copy is what made session 2 fail before the fix: import_state refuses it
+    with pytest.raises(ResumeError):
+        import_state([prev / "stage4"], tmp_path / "runs_bad", ["A_r34_s0", "B_s2"])
+    res = import_state(found, tmp_path / "runs_ok", ["A_r34_s0", "B_s2", "A_noshift_s0"])
+    assert sorted(res["copied"]) == ["A_r34_s0", "B_s2"] and res["state_from"] == str(prev / "runs" / "matrix_state.json")
+    assert rm.discover_state_inputs(tmp_path / "missing") == []
+
+
+def test_stage4_notebook_generator_uses_discover_state_inputs(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    gen = Path(__file__).resolve().parents[1] / "tools" / "kaggle" / "make_nb_stage4.py"
+    out = tmp_path / "nb.ipynb"
+    subprocess.run([sys.executable, str(gen), "--out", str(out)], check=True, capture_output=True, text=True)
+    cells = json.loads(out.read_text(encoding="utf-8"))["cells"]
+    setup = "".join(cells[1]["source"])
+    assert "PREV = discover_state_inputs(Path('/kaggle/input'))" in setup
+    assert "glob.glob('/kaggle/input/**/matrix_state.json'" not in setup
+    for c in cells[1:]:
+        compile("".join(c["source"]), "<cell>", "exec")
