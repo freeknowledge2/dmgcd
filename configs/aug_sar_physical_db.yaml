@@ -1,0 +1,6 @@
+# Research gate G2, diagnostic round: SAR radiometric augmentation in the dB domain (additive gain, speckle on the
+# linear intensity, blur on the linear intensity). Use only if dmgcd.data.sar_scale_probe says DB_LIKE.
+# sar_db_span = assumed dB range of the 8-bit stretch (BRIGHT does not document it).
+base: aug.yaml
+sar_aug_mode: physical_db
+sar_db_span: 30.0

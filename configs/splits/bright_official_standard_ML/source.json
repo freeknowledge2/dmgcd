@@ -1,0 +1,15 @@
+{
+  "description": "Official BRIGHT standard ML split (7:1:2 within every event), lists of raw image ids",
+  "repository": "https://github.com/ChenHongruixuan/BRIGHT",
+  "path": "bda_benchmark/dataset/splitname/standard_ML/{train_set,val_set,test_set}.txt",
+  "url_template": "https://raw.githubusercontent.com/ChenHongruixuan/BRIGHT/master/bda_benchmark/dataset/splitname/standard_ML/{name}.txt",
+  "fetched": "2026-12-01",
+  "branch": "master (commit sha not recorded: GitHub API unavailable from the fetching environment; the sha256 below pins the content)",
+  "license_note": "split lists are part of the benchmark code repository (Apache-2.0)",
+  "files": {
+    "train_set.txt": {"sha256": "353e8cc4e082737c62d958ca9d1c892e1cc1c08905ff274d2ad56b28e283369d", "n": 2918},
+    "val_set.txt": {"sha256": "c3343785744187e5f4bd54d26eb26ead3bf40f83cfabb5b9b2e7842cbfac065d", "n": 450},
+    "test_set.txt": {"sha256": "a118fcad3c740b7631e6282ae516b485e16286e383b348898de2c0698f5dfb6a", "n": 878}
+  },
+  "mapping_to_dmgcd_splits": {"train_set.txt": "train", "val_set.txt": "val_iid", "test_set.txt": "test_iid"}
+}

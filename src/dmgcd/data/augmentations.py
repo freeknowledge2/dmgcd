@@ -11,8 +11,17 @@ is selected — :meth:`GpuPairAugment.state_dict` therefore resumes bit-exactly)
    rotation ~ U[-max_rot_deg, max_rot_deg], scale ~ U[scale_min, scale_max]; pre and mask untouched;
 4. pre photometry (independent per sample): brightness, contrast, saturation, gamma (p); Gaussian blur (p);
    haze (p): 8x8 noise -> bicubic -> sigmoid(4(x-0.5)) * alpha_max blended with white;
-5. post SAR: multiplicative speckle on intensity I = A^2 with Gamma(L, 1/L), L ~ U[looks] sampled by a
-   deterministic Marsaglia-Tsang implementation on tensors (p); gain +-max_db (p); Gaussian blur (p);
+5. post SAR radiometry, selected by ``sar_aug_mode`` (research protocol, gate G2):
+
+   * ``legacy`` (default; every Stage 3-6 run): the [0, 1] value is treated as an AMPLITUDE: multiplicative
+     speckle on intensity I = A^2 with Gamma(L, 1/L), L ~ U[looks] (deterministic Marsaglia-Tsang on tensors) (p);
+     gain +-max_db applied as a multiplication (p); Gaussian blur (p). Kept bit-identical for backward compatibility.
+   * ``physical_db``: the [0, 1] value is treated as a linear stretch of dB over ``sar_db_span`` dB (BRIGHT post is
+     8-bit "amplitude pre-processed with the provider's method" — the scale is not documented, see
+     ``dmgcd.data.sar_scale_probe``). Speckle multiplies the linear intensity, i.e. ADDS ``10·log10(G)/span`` with
+     G ~ Gamma(L, 1/L); the gain ADDS ``gain_db/span``; the blur acts on the linear intensity ``10^(x·span/10)``
+     (the unknown dB offset cancels in all three). Same parameter draws as legacy.
+   * ``none``: no radiometric SAR augmentation (geometry - shared scale and misregistration - stays).
 6. normalisation: pre with ImageNet mean/std (``use_imagenet_norm``) or ``stats.json``; post with
    ``stats.json``; outputs are ``channels_last``.
 
@@ -35,6 +44,10 @@ from dmgcd.config import load_yaml_config
 from dmgcd.errors import ConfigMismatchError
 
 __all__ = [
+    "SAR_AUG_MODES",
+    "apply_speckle_db",
+    "apply_gain_db",
+    "gaussian_blur_linear_db",
     "IMAGENET_MEAN",
     "IMAGENET_STD",
     "SamplerCfg",
@@ -62,6 +75,7 @@ __all__ = [
     "GpuPairAugment",
 ]
 
+SAR_AUG_MODES = ("legacy", "physical_db", "none")
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 IGNORE_INDEX = 255
@@ -266,6 +280,17 @@ class AugConfig:
     sar_blur: BlurCfg = field(default_factory=lambda: BlurCfg(p=0.1))
     use_imagenet_norm: bool = True
     loader: LoaderCfg = field(default_factory=LoaderCfg)
+    # research protocol (gate G2); absent from configs/aug.yaml, so existing runs keep the legacy radiometry
+    sar_aug_mode: str = "legacy"
+    sar_db_span: float = 30.0
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if self.sar_aug_mode not in SAR_AUG_MODES:
+            problems.append(f"sar_aug_mode must be one of {list(SAR_AUG_MODES)}, got {self.sar_aug_mode!r}")
+        if not (math.isfinite(self.sar_db_span) and self.sar_db_span > 0):
+            problems.append(f"sar_db_span must be a positive number of dB, got {self.sar_db_span}")
+        _raise(problems, "aug config")
 
 
 def load_aug_config(path: Path) -> AugConfig:
@@ -443,6 +468,31 @@ def apply_speckle(post: Tensor, looks: float | Tensor, generator: torch.Generato
     return torch.sqrt(post.clamp(0.0, 1.0) ** 2 * g).clamp(0.0, 1.0)
 
 
+def apply_speckle_db(post: Tensor, looks: float | Tensor, generator: torch.Generator, span_db: float) -> Tensor:
+    """Speckle for a [0, 1] image that linearly encodes ``span_db`` dB: ``x' = x + 10·log10(G) / span``, G ~ Gamma(L, 1/L).
+
+    Multiplying the linear intensity by G is an addition in dB; the result is clamped to [0, 1]. Draws exactly the same
+    random numbers as :func:`apply_speckle` for the same generator state.
+    """
+    b = post.shape[0]
+    big_l = _as_batch(looks, b, post).view(-1, *([1] * (post.dim() - 1))).expand_as(post)
+    g = sample_gamma(big_l.contiguous(), generator) / big_l
+    return (post + 10.0 * torch.log10(g.clamp_min(1e-12)) / float(span_db)).clamp(0.0, 1.0)
+
+
+def apply_gain_db(post: Tensor, gain_db: float | Tensor, span_db: float) -> Tensor:
+    """Radiometric gain in dB for a [0, 1] image encoding ``span_db`` dB: ``x' = x + gain_db / span`` (clamped)."""
+    g = _as_batch(gain_db, post.shape[0], post).view(-1, *([1] * (post.dim() - 1)))
+    return (post + g / float(span_db)).clamp(0.0, 1.0)
+
+
+def gaussian_blur_linear_db(post: Tensor, sigma: Tensor, span_db: float) -> Tensor:
+    """Gaussian blur of the LINEAR intensity of a [0, 1] dB-encoded image (``10^(x·span/10)``), back to [0, 1] dB units."""
+    span = float(span_db)
+    lin = torch.pow(10.0, post * span / 10.0)
+    return (10.0 * torch.log10(gaussian_blur(lin, sigma).clamp_min(1e-12)) / span).clamp(0.0, 1.0)
+
+
 def _gray(x: Tensor) -> Tensor:
     return (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3])
 
@@ -605,6 +655,12 @@ class GpuPairAugment(nn.Module):
     def _sar(self, post: Tensor, params: dict[str, Tensor]) -> Tensor:
         sc, gc, bc = self.cfg.speckle, self.cfg.sar_gain, self.cfg.sar_blur
         b = post.shape[0]
+        if self.cfg.sar_aug_mode == "none":
+            zero = torch.zeros(b, device=post.device)
+            params.update(speckle_looks=zero, sar_gain_db=zero.clone(), sar_blur_sigma=zero.clone())
+            return post
+        if self.cfg.sar_aug_mode == "physical_db":
+            return self._sar_physical_db(post, params)
         sp_on = self._p(b, sc.p)
         looks = self._u(b, *sc.looks)
         gain_on = self._p(b, gc.p)
@@ -621,6 +677,30 @@ class GpuPairAugment(nn.Module):
         idx = blur_on.nonzero(as_tuple=True)[0]
         if idx.numel():
             x[idx] = gaussian_blur(x[idx], sigma[idx]).clamp(0.0, 1.0)
+        params.update(speckle_looks=torch.where(sp_on, looks, torch.zeros_like(looks)), sar_gain_db=gain_db,
+                      sar_blur_sigma=torch.where(blur_on, sigma, torch.zeros_like(sigma)))
+        return x
+
+    def _sar_physical_db(self, post: Tensor, params: dict[str, Tensor]) -> Tensor:
+        """``sar_aug_mode: physical_db`` — same draws and selection as legacy, radiometry in the dB domain."""
+        sc, gc, bc = self.cfg.speckle, self.cfg.sar_gain, self.cfg.sar_blur
+        span = float(self.cfg.sar_db_span)
+        b = post.shape[0]
+        sp_on = self._p(b, sc.p)
+        looks = self._u(b, *sc.looks)
+        gain_on = self._p(b, gc.p)
+        gain_db = self._u(b, -gc.max_db, gc.max_db)
+        blur_on = self._p(b, bc.p)
+        sigma = self._u(b, *bc.sigma)
+        speckled = apply_speckle_db(post, looks, self.generator, span)
+        x = torch.where(sp_on.view(-1, 1, 1, 1), speckled, post)
+        gain_db = torch.where(gain_on, gain_db, torch.zeros_like(gain_db))
+        idx = gain_on.nonzero(as_tuple=True)[0]
+        if idx.numel():
+            x[idx] = apply_gain_db(x[idx], gain_db[idx], span)
+        idx = blur_on.nonzero(as_tuple=True)[0]
+        if idx.numel():
+            x[idx] = gaussian_blur_linear_db(x[idx], sigma[idx], span)
         params.update(speckle_looks=torch.where(sp_on, looks, torch.zeros_like(looks)), sar_gain_db=gain_db,
                       sar_blur_sigma=torch.where(blur_on, sigma, torch.zeros_like(sigma)))
         return x
