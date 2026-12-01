@@ -186,13 +186,22 @@ def shift_report(df: pd.DataFrame) -> dict[str, Any]:
     noshift = next((m for m in sorted(models) if "noshift" in m), None)
     if aug and noshift:
         for split in sorted(set(rep["per_model"][aug]) & set(rep["per_model"][noshift])):
-            da, dn = rep["per_model"][aug][split]["drop_mean"], rep["per_model"][noshift][split]["drop_mean"]
-            helps = da < dn
+            pa, pn = rep["per_model"][aug][split], rep["per_model"][noshift][split]
+            da, dn = pa["drop_mean"], pn["drop_mean"]
+            sds = [x for x in (pa["drop_sd"], pn["drop_sd"]) if x is not None]
+            noise = max(sds) if sds else None
+            if min(pa["n_seeds"], pn["n_seeds"]) < 2 or noise is None:
+                outcome, why = "nierozstrzygnięte", "n < 2 seedów w jednej z grup: brak oszacowania szumu"
+            elif abs(da - dn) <= noise:
+                outcome, why = "nierozstrzygnięte", f"|różnica| {abs(da - dn):.4f} <= max SD spadku {noise:.4f}"
+            else:
+                outcome = "augmentacja przesunięć zmniejsza spadek" if da < dn else "augmentacja przesunięć NIE zmniejsza spadku"
+                why = f"|różnica| {abs(da - dn):.4f} > max SD spadku {noise:.4f}"
             rep["comparison"].append({
                 "split": split, "with_aug": aug, "without_aug": noshift, "drop_with_aug": da, "drop_without_aug": dn,
-                "verdict": (f"{split}: spadek score przy 4 px: {aug} {da:.4f} vs {noshift} {dn:.4f} -> augmentacja przesunięć "
-                            + ("zmniejsza spadek" if helps else "NIE zmniejsza spadku")
-                            + f" (n seedów {rep['per_model'][aug][split]['n_seeds']} vs {rep['per_model'][noshift][split]['n_seeds']})"),
+                "noise_sd": noise, "outcome": outcome,
+                "verdict": (f"{split}: spadek score przy 4 px: {aug} {da:.4f} vs {noshift} {dn:.4f} -> {outcome} ({why}; "
+                            f"n seedów {pa['n_seeds']} vs {pn['n_seeds']})"),
             })
     return rep
 

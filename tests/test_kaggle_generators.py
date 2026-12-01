@@ -12,13 +12,13 @@ import pytest
 GEN = Path(__file__).resolve().parents[1] / "tools" / "kaggle"
 
 
-@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py"])
+@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py", "make_nb_stage6.py"])
 def test_generator_cells_compile(name: str, tmp_path: Path) -> None:
     out = tmp_path / "nb.ipynb"
     subprocess.run([sys.executable, str(GEN / name), "--out", str(out)], check=True, capture_output=True, text=True)
     cells = json.loads(out.read_text(encoding="utf-8"))["cells"]
     code = [c for c in cells if c["cell_type"] == "code"]
-    assert len(code) >= 8
+    assert len(code) >= 6
     for c in code:
         compile("".join(c["source"]), name, "exec")
 

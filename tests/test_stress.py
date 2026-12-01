@@ -51,7 +51,14 @@ def test_shift_report_states_result_honestly() -> None:
                      {"model": model, "seed": seed, "split": "ood_test", "family": "shift_px", "level": 4.0, "score": 0.5 - d4}]
     rep = shift_report(pd.DataFrame(rows))
     assert rep["per_model"]["A_r34"]["ood_test"]["drop_mean"] == pytest.approx(0.10)
-    assert "NIE zmniejsza" in rep["comparison"][0]["verdict"]
+    assert rep["comparison"][0]["outcome"] == "augmentacja przesunięć NIE zmniejsza spadku"
+    # one seed in a group, or a difference inside the seed noise -> no verdict either way
+    one = pd.DataFrame([r for r in rows if not (r["model"] == "A_noshift" and r["seed"] == 1)])
+    assert shift_report(one)["comparison"][0]["outcome"] == "nierozstrzygnięte"
+    noisy = pd.DataFrame(rows).copy()
+    noisy.loc[(noisy["model"] == "A_r34") & (noisy["seed"] == 1) & (noisy["level"] == 4.0), "score"] = 0.5
+    noisy.loc[(noisy["model"] == "A_noshift") & (noisy["seed"] == 1) & (noisy["level"] == 4.0), "score"] = 0.3
+    assert shift_report(noisy)["comparison"][0]["outcome"] == "nierozstrzygnięte"
 
 
 def test_cli_on_tiny_runs(stage5_runs: Path, tmp_path: Path) -> None:
@@ -74,4 +81,5 @@ def test_cli_on_tiny_runs(stage5_runs: Path, tmp_path: Path) -> None:
     assert (out / "stress_ood_test.png").is_file()
     rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert rep["details"]["shift"]["comparison"][0]["with_aug"] == "A_r34"
+    assert rep["details"]["shift"]["comparison"][0]["outcome"] == "nierozstrzygnięte"  # A_noshift has one seed
     assert main(["--runs", str(tmp_path / "nope"), "--device", "cpu", "--out", str(out)]) == 6
