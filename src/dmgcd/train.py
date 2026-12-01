@@ -61,7 +61,7 @@ from dmgcd.licenses import load_registry, validate_track, write_provenance
 from dmgcd.logging_utils import setup_logging
 from dmgcd.losses import DamageLoss, compute_class_weights
 from dmgcd.metrics import DamageMetrics
-from dmgcd.models.registry import build_model
+from dmgcd.models.registry import INPUT_MODES, build_model
 from dmgcd.platform_utils import is_windows, project_root, register_shutdown_handlers, shutdown_requested
 from dmgcd.precision import load_precision_lock, lock_path, read_lock
 from dmgcd.seed import seed_everything
@@ -128,6 +128,11 @@ class TrainConfig:
     # so the merged dict (and the config_hash) of Baseline A runs is unchanged
     output_map: dict[str, dict[str, Any]] | None = None
     model_kwargs: dict[str, Any] = field(default_factory=dict)
+    # Research gate G1 (RESEARCH_PROTOCOL.md): "optical_only" feeds a constant post tensor (zeros after the SAR
+    # normalisation = the training-set mean SAR value) to the unchanged architecture in training AND evaluation
+    # (forward pre-hook installed by models.registry.build_model). Absent from train_A.yaml / train_B_*.yaml, so
+    # their merged dicts and config_hash values are unchanged.
+    input_mode: str = "optical_sar"
 
     def __post_init__(self) -> None:
         problems = []
@@ -143,6 +148,8 @@ class TrainConfig:
             problems.append(f"min_lr {self.min_lr} exceeds a base learning rate")
         if len(self.dec_channels) != 5:
             problems.append(f"dec_channels needs 5 values, got {self.dec_channels}")
+        if self.input_mode not in INPUT_MODES:
+            problems.append(f"input_mode must be one of {list(INPUT_MODES)}, got {self.input_mode!r}")
         if problems:
             raise ConfigMismatchError("invalid training config: " + "; ".join(problems), context={"problems": problems})
 

@@ -1,0 +1,7 @@
+# Research gate G1 (RESEARCH_PROTOCOL.md): the optical-only control of Baseline A.
+# Identical to train_A.yaml (architecture incl. the SAR encoder, parameter count, 25 000 it, batch 8, LR schedule,
+# augmentation, seeds 0/1) except input_mode: the post input is replaced by a constant (zeros after the SAR
+# normalisation) in training AND evaluation (forward pre-hook of dmgcd.models.registry.build_model).
+# train_A.yaml is not touched, so the config_hash of the A_r34 runs stays the same.
+base: train_A.yaml
+input_mode: optical_only
