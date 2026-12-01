@@ -12,7 +12,7 @@ import pytest
 GEN = Path(__file__).resolve().parents[1] / "tools" / "kaggle"
 
 
-@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py", "make_nb_stage6.py"])
+@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py", "make_nb_stage6.py", "make_nb_g1.py"])
 def test_generator_cells_compile(name: str, tmp_path: Path) -> None:
     out = tmp_path / "nb.ipynb"
     subprocess.run([sys.executable, str(GEN / name), "--out", str(out)], check=True, capture_output=True, text=True)
@@ -29,3 +29,13 @@ def test_stage5_notebook_uses_every_stage5_cli(tmp_path: Path) -> None:
     text = "".join("".join(c["source"]) for c in json.loads(out.read_text(encoding="utf-8"))["cells"])
     for cli in ("dmgcd.eval", "dmgcd.calibration", "dmgcd.error_analysis", "dmgcd.stress", "dmgcd.codec_check", "--checkpoint', 'last", "--tta"):
         assert cli in text, cli
+
+
+def test_g1_notebook_trains_optical_only_and_decides(tmp_path: Path) -> None:
+    out = tmp_path / "nb.ipynb"
+    subprocess.run([sys.executable, str(GEN / "make_nb_g1.py"), "--out", str(out)], check=True, capture_output=True, text=True)
+    text = "".join("".join(c["source"]) for c in json.loads(out.read_text(encoding="utf-8"))["cells"])
+    for token in ("train_A_optical_only.yaml", "dmgcd.gates", "'g1'", "'g0'", "dmgcd.data.sar_scale_probe", "dmgcd.evaluate_run",
+                  "A_optical_only_s{s}' for s in (0, 1)", "A_r34_s{s}' for s in (0, 1)", "--seed {seed}", "G1 DECISION"):
+        assert token in text, token
+    assert "--config configs/train_A.yaml" not in text  # the baseline is reused from Stage 4, never retrained here
