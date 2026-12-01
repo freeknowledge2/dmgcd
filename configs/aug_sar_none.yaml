@@ -1,0 +1,3 @@
+# Research gate G2, diagnostic round: no radiometric SAR augmentation (speckle, gain, blur off); geometry stays.
+base: aug.yaml
+sar_aug_mode: none

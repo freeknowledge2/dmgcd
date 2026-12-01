@@ -1,0 +1,4 @@
+# Research gate G2, the single diagnostic round (only after REPAIR / BORDERLINE in round 0): no radiometric SAR
+# augmentation. Decide with  python -m dmgcd.gates g2 --run <run_dir> --round 1.
+base: train_A_bright_official.yaml
+aug: configs/aug_sar_none.yaml

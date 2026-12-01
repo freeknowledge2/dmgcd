@@ -1,0 +1,7 @@
+# Research gate G2 (RESEARCH_PROTOCOL.md): Baseline A trained on the OFFICIAL BRIGHT standard split (round 0 = the
+# unchanged pipeline, legacy SAR augmentation). The manifest is a relabelling of bright-tiles-512-v1 written by
+#   python -m dmgcd.data.official_split --manifest <tiles_root>/manifest_tiles.parquet --out /kaggle/working/official
+# (train_set -> train, val_set -> val_iid, test_set -> test_iid; images in no list -> discard). Evaluate test_iid with
+# dmgcd.evaluate_run --checkpoints last and decide with  python -m dmgcd.gates g2 --run <run_dir> --round 0.
+base: train_A.yaml
+manifest: /kaggle/working/official/manifest_tiles_official.parquet
