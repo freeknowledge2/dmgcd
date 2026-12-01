@@ -1,0 +1,139 @@
+# Protokół badawczy dmgcd (wersja 1.0, 2026-12-01)
+
+Ten dokument zamraża cel, metryki i reguły decyzji **przed** kolejnymi uruchomieniami GPU. Zmiana progu albo metryki po
+zobaczeniu wyniku jest niedozwolona. Wymaga nowej wersji protokołu z datą i uzasadnieniem, a wyniki uzyskane według
+poprzedniej wersji raportuje się bez zmian. Progi są też zapisane w kodzie (`dmgcd.gates.G1`, `G2`, `G3`), a test
+`tests/test_gates.py` pilnuje, żeby kod i ten dokument się zgadzały.
+
+## 1. Cel
+
+**Cel naukowy:** zmierzyć rzeczywisty wkład obrazowania SAR po zdarzeniu oraz przestrzenne uogólnianie (IID vs OOD)
+w ocenie uszkodzeń budynków na benchmarku BRIGHT, przy rygorystycznym podziale bez przestrzennego wycieku.
+
+**Pytania badawcze:**
+1. **Q1 (G1):** czy model optyka pre + SAR post klasyfikuje uszkodzenia lepiej niż ta sama architektura bez informacji
+   SAR, na test_iid i na zdarzeniach OOD?
+2. **Q2 (G2):** czy nasz potok na oficjalnym splicie BRIGHT osiąga poziom literatury? Jeśli tak, różnica między naszym
+   splitem a literaturą wynika z rygoru przestrzennego, a nie z błędu potoku.
+3. **Q3 (G3):** czy jedna, wcześniej zarejestrowana zmiana poprawia wykorzystanie SAR na OOD?
+
+**Poza zakresem:** produkt operacyjny, tor komercyjny i dalsza rozbudowa infrastruktury.
+- Tor `C-commercial` (UrbanSARFloods) jest **nieaktywny**. Kod bramki licencyjnej zostaje, ale nie jest rozwijany.
+- Wagi trenowane na BRIGHT mają licencję NC (CC BY-NC 4.0 optyki Maxar).
+
+## 2. Dane i splity
+
+| Split | Źródło | Rola |
+|---|---|---|
+| `train`, `val_iid`, `test_iid` | `bright-tiles-512-v1`, bloki 2 km i bufor 60 m w obrębie 8 zdarzeń treningowych | IID |
+| `ood_test` | bata-explosion, marshall-wildfire, noto-earthquake | OOD, nigdy w treningu ani przy wyborze checkpointu |
+| oficjalny split BRIGHT | `configs/splits/bright_official_standard_ML` (sha256 w `source.json`), relabeling manifestu przez `dmgcd.data.official_split` | tylko G2 |
+
+Znane ograniczenia, raportowane przy każdym wyniku:
+- W test_iid 96% pikseli „uszkodzony” pochodzi z turkey-earthquake, a w val_iid 49% z 36 kafli libya-flood.
+- OOD obejmuje tylko 3 zdarzenia.
+- Zdarzenia restricted (ukraine, mexico, myanmar) nie są pocięte na kafle, więc oficjalny split jest pokryty tylko dla
+  11 zdarzeń R-core (`coverage.json`).
+
+## 3. Metryki
+
+Wszystkie liczy `dmgcd.research_metrics` z macierzy pomyłek 4×4. Zgodność z oficjalnym `Evaluator` BRIGHT sprawdza
+test `tests/test_research_metrics.py`.
+
+**Pierwszorzędowe** (na pikselach, których GT to budynek; budynek przewidziany jako tło liczy się jako pominięcie):
+- `F1_any_damage`: binarne „uszkodzony lub zniszczony” vs „nienaruszony”.
+  - TP = GT 2|3 i pred 2|3;
+  - FN = GT 2|3 i pred 0|1;
+  - FP = GT 1 i pred 2|3.
+- `F1_destroyed`: klasa 3.
+
+**Pomocnicze:**
+- `F1_damaged_aux`: klasa 2, tylko informacyjnie, bo jej GT pochodzi z 1–2 zdarzeń.
+- `F1_intact`, `F1_loc`.
+- `FPR_any_damage`: fałszywe alarmy w zdarzeniach bez uszkodzeń.
+
+**Oficjalne BRIGHT:** `IoU_background`, `IoU_intact`, `IoU_damaged`, `IoU_destroyed`, `mIoU_official`, `F1_clf_official`.
+
+**Reguły:**
+- F1 klasy jest **niezdefiniowany**, gdy GT nie ma pozytywów w danej grupie.
+- **Makro po zdarzeniach:** metrykę liczy się per zdarzenie (kafle zdarzenia sumowane), potem bierze się średnią po
+  zdarzeniach, w których jest zdefiniowana i ma wsparcie ≥ 10 000 pikseli GT danej klasy (`MIN_SUPPORT_PX`).
+  - Zbiór zdarzeń ustala się na pełnej próbie i jest wspólny dla porównywanych modeli.
+  - Raport podaje średnią ± SD po seedach oraz medianę i IQR po zdarzeniach.
+- **Niepewność:** sparowany cluster bootstrap po scenach (`raw_id`), z losowaniem w obrębie zdarzeń, 1000 prób, seed 0.
+  Każdy run obu modeli dostaje to samo losowanie. Raportuje się 95% CI różnicy (percentylowe) oraz P(Δ>0).
+- **Checkpoint:** `last.pt` jest punktem raportowania naukowego. `best.pt` (wybór na val_iid) to kolumna pomocnicza do
+  analizy przeuczenia.
+- Score `0,3·F1_loc + 0,7·F1_dmg` (średnia harmoniczna 3 klas) zostaje w raportach dla ciągłości, ale **nie jest
+  metryką decyzyjną**.
+
+## 4. Bramki i reguły decyzji (zarejestrowane z góry)
+
+### G0: linia bazowa (CPU, 0 h GPU)
+
+`python -m dmgcd.gates g0 --runs-root <runs Etapu 4> --models A_r34,B,A_noshift --out <dir>`
+
+Przelicza istniejące runy (z `per_tile_counts*.parquet`, bez nowej inferencji) na metryki z sekcji 3, osobno dla last
+i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest twardą linią bazową dla G1–G3.
+
+### G1: kontrola „tylko optyka”
+
+- **Model:** `configs/train_A_optical_only.yaml`. To A_r34 z `input_mode: optical_only`: stały tensor post w treningu
+  i ewaluacji, przy tej samej architekturze, liczbie parametrów, 25 000 it, batchu, harmonogramie i seedach 0 i 1.
+- **Porównanie:** A_r34 s0+s1 vs optical-only s0+s1, last.pt, makro `F1_any_damage` (decyzja) i `F1_destroyed`
+  (wtórnie), na test_iid i ood_test. Δ = SAR − optyka.
+- **Reguły:**
+  - **PASS:** Δ ≥ 0,02 i dolna granica 95% CI > 0 na co najmniej jednym splicie. Przechodzimy do G2.
+  - **STOP_I2:** Δ(ood_test) < 0,02 i żaden split nie ma dolnej granicy CI > 0. CI obejmuje 0 na obu splitach
+    (albo w całości leży poniżej 0, co znaczy, że SAR szkodzi). Zamykamy wątek fuzji SAR i piszemy raport z wynikiem
+    negatywnym albo zmieniamy kierunek (lokalizacja albo detekcja bez SAR).
+  - **INCONCLUSIVE:** żadne z powyższych. Jeden raz dodajemy seed 2 do obu ramion i powtarzamy bramkę. Drugie
+    INCONCLUSIVE liczy się jako STOP_I2.
+- Uruchomienie na Kaggle: `tools/kaggle/make_nb_g1.py`.
+
+### G2: kalibracja względem oficjalnego benchmarku
+
+- **Przed treningiem:** `python -m dmgcd.data.sar_scale_probe` sprawdza (heurystycznie), czy 8-bitowy SAR to liniowa
+  amplituda czy rozciągnięte dB. Od tego zależy, który `sar_aug_mode` jest fizyczny: `legacy` dla amplitudy,
+  `physical_db` dla dB, `none` przy wyniku nierozstrzygniętym.
+- **Runda 0:** `configs/train_A_bright_official.yaml` (1 seed, 25 000 it, niezmieniony potok), ewaluacja test_iid
+  oficjalnego splitu, `python -m dmgcd.gates g2 --run <run> --round 0`.
+- **Reguły:**
+  - **PASS:** IoU_damaged ≥ 0,30 i mIoU ≥ 0,60. Przechodzimy do G3.
+  - **REPAIR:** IoU_damaged < 0,25. Dokładnie jedna runda diagnostyki:
+    - `train_A_bright_official_sar_none.yaml` albo `..._sar_db.yaml` (według sondy);
+    - przegląd wag `DamageLoss` i normalizacji pre/post;
+    - potem `--round 1`.
+  - **STOP_I3:** IoU_damaged < 0,25 po rundzie diagnostyki. Nie budujemy dalej własnego potoku: raportujemy
+    rozbieżność albo przechodzimy na oficjalny kod BRIGHT/ChangeMamba.
+  - **BORDERLINE:** pomiędzy progami. Ta sama pojedyncza runda diagnostyki. Po niej **PASS_WITH_CAVEAT**: G3 jest
+    dozwolone, a raport musi opisać pozostałą lukę.
+
+### G3: jedna zarejestrowana hipoteza poprawy (tylko po G1 = PASS i G2 = PASS / PASS_WITH_CAVEAT)
+
+- **Kandydat:** wybrany i opisany w tym dokumencie **przed** treningiem, jako nowa wersja protokołu. Możliwości:
+  - asymetryczny dropout modalności optycznej z rozdzieleniem głowic;
+  - albo oficjalny ChangeMamba bez własnej kompilacji kerneli.
+- **Reguła PASS:** Δ makro `F1_any_damage` na ood_test (kandydat − A_r34, last.pt, n=3) ≥ 0,05, dolna granica
+  95% CI > 0 **oraz** Δ > 0 na co najmniej 2 z 3 zdarzeń OOD. Inaczej **STOP_I4**.
+- Polecenie: `python -m dmgcd.gates g3`.
+
+## 5. Kryteria STOP (z audytu, sekcja I)
+
+- **I1:** celem staje się narzędzie operacyjne albo komercyjne.
+- **I2:** G1 = STOP_I2.
+- **I3:** G2 = STOP_I3.
+- **I4:** G3 = STOP_I4.
+- **I5:** łączny koszt G0–G3 przekracza 25 h GPU albo 2 tygodnie kalendarzowe bez rozstrzygnięcia.
+
+Po spełnieniu któregokolwiek kryterium nie wprowadza się dalszych zmian architektury. Powstaje raport naukowy z wynikiem,
+także negatywnym.
+
+## 6. Kompatybilność wsteczna
+
+- `configs/train_A.yaml`, `train_A_noshift.yaml` i `train_B_*.yaml` są niezmienione. Ich `config_hash` (część z
+  konfiguracji) pilnuje `tests/test_research_configs.py`.
+- Nowe pola mają wartości domyślne równe dotychczasowemu zachowaniu:
+  - `TrainConfig.input_mode = optical_sar`;
+  - `AugConfig.sar_aug_mode = legacy`.
+- Istniejące checkpointy A_r34 i B ewaluuje się bez zmian.

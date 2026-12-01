@@ -218,6 +218,10 @@ def _flat(group: dict[str, Any]) -> dict[str, Any]:
     row = {"n_tiles": group["n_tiles"], "n_raw": group["n_raw"], "score": s["score"], "F1_loc": s["F1_loc"], "F1_dmg": s["F1_dmg"],
            "F1_intact": s["F1_intact"], "F1_damaged": s["F1_damaged"], "F1_destroyed": s["F1_destroyed"], "mIoU_dmg": s["mIoU_dmg"],
            "absent_classes": ",".join(str(c) for c in s["absent_classes"])}
+    r = s["research"]
+    for k in ("F1_any_damage", "F1_damaged_aux", "FPR_any_damage", "mIoU_official", "IoU_damaged", "IoU_destroyed", "F1_clf_official",
+              "px_gt_any_damage", "px_gt_damaged", "px_gt_destroyed"):
+        row[k] = r[k]
     for t in RELAXED_TARGETS:
         row[f"F1_r3_{t}"] = group["relaxed_r3"][t]["F1_r"]
     c = group["component"]["all"]

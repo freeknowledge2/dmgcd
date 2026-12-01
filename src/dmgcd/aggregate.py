@@ -10,8 +10,13 @@ Outputs in ``--out``:
 
 * ``results_table.csv`` / ``results_table.md``: model x checkpoint x split x {score, F1_loc, F1_dmg,
   mIoU_dmg, F1_intact, F1_damaged, F1_destroyed}: n, mean, SD (ddof=1), min, max, q25, q75, IQR; with
-  n < 2 the table says "n=1, bez SD" explicitly;
-* ``ood_per_event.csv``: model x checkpoint x OOD event: mean ± SD of score / F1_loc / F1_dmg;
+  n < 2 the table says "n=1, bez SD" explicitly; plus the research-protocol metrics ``F1_any_damage``,
+  ``F1_damaged_aux``, ``mIoU_official``, ``IoU_damaged`` (:mod:`dmgcd.research_metrics`, recomputed from the stored
+  confusion, so older ``eval_summary*.json`` files get them too);
+* ``ood_per_event.csv``: model x checkpoint x OOD event: mean ± SD of score / F1_loc / F1_dmg / F1_any_damage;
+
+The research protocol's primary report (last.pt, macro over events, event-stratified cluster bootstrap with CIs,
+protocol definition of F1_destroyed) is ``python -m dmgcd.gates g0``; this module keeps the Stage 4 tables.
 * ``aggregate.json``: everything above plus the OOD gap (test_iid − ood_test per seed -> mean ± SD), the
   A vs B comparison (paired per-seed differences + cluster bootstrap of the ood_test score difference,
   1000 resamples of ``raw_id`` clusters, seed 0, the same resample for both models: median, 95% CI,
@@ -43,6 +48,7 @@ from dmgcd.errors import CliResult, ConfigMismatchError, DataIntegrityError, cli
 from dmgcd.evaluate_run import COUNT_COLUMNS, per_tile_name, summary_name
 from dmgcd.io_utils import atomic_write_json, atomic_write_text
 from dmgcd.logging_utils import setup_logging
+from dmgcd.research_metrics import research_metrics
 
 __all__ = [
     "METRICS",
@@ -60,7 +66,9 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-METRICS = ("score", "F1_loc", "F1_dmg", "mIoU_dmg", "F1_intact", "F1_damaged", "F1_destroyed")
+METRICS = ("score", "F1_loc", "F1_dmg", "mIoU_dmg", "F1_intact", "F1_damaged", "F1_destroyed",
+           "F1_any_damage", "F1_damaged_aux", "mIoU_official", "IoU_damaged")
+RESEARCH_FROM_CONFUSION = ("F1_any_damage", "F1_damaged_aux", "mIoU_official", "IoU_damaged")
 SPLITS = ("val_iid", "test_iid", "ood_test")
 RUN_NAME = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)$")
 IID_TOLERANCE = 0.01
@@ -169,11 +177,21 @@ def _load_summary(run_dir: Path, tag: str) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
+def _value(m: dict[str, Any], metric: str) -> float | None:
+    """``m[metric]``; research-protocol metrics are recomputed from ``m["confusion"]`` (NaN = undefined -> None)."""
+    if metric in RESEARCH_FROM_CONFUSION:
+        if "confusion" not in m:
+            return None
+        v = research_metrics(m["confusion"])[metric]
+        return None if math.isnan(v) else float(v)
+    v = m.get(metric)
+    return None if v is None else float(v)
+
+
 def _metric(summary: dict[str, Any] | None, split: str, metric: str) -> float | None:
     if summary is None or split not in summary:
         return None
-    v = summary[split]["global"].get(metric)
-    return None if v is None else float(v)
+    return _value(summary[split]["global"], metric)
 
 
 # ------------------------------------------------------------------------------------------ decision
@@ -259,8 +277,8 @@ def _ood_per_event(runs: dict[str, dict[int, Path]]) -> pd.DataFrame:
                 if not sm or "ood_test" not in sm:
                     continue
                 for event, m in sm["ood_test"]["per_event"].items():
-                    for metric in ("score", "F1_loc", "F1_dmg"):
-                        v = m.get(metric)
+                    for metric in ("score", "F1_loc", "F1_dmg", "F1_any_damage"):
+                        v = _value(m, metric)
                         per.setdefault(event, {}).setdefault(metric, []).append(float("nan") if v is None else float(v))
             for event, mets in sorted(per.items()):
                 row: dict[str, Any] = {"model": model, "checkpoint": tag, "event": event}
