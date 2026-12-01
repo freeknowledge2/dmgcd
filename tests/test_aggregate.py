@@ -197,3 +197,19 @@ def test_cli(runs: Path, tmp_path: Path) -> None:
     rep = json.loads((tmp_path / "r" / "report_aggregate.json").read_text(encoding="utf-8"))
     assert rep["details"]["decision"]["decision"] == "B"
     assert main(["--runs-root", str(tmp_path / "empty"), "--out", str(tmp_path / "r2")]) == 6
+
+
+def test_research_metrics_recomputed_from_stored_confusion(tmp_path: Path) -> None:
+    """Older eval_summary files hold the confusion only: F1_any_damage / mIoU_official come from it (research protocol)."""
+    from dmgcd.aggregate import _metric
+    from dmgcd.research_metrics import research_metrics
+
+    c = [[1000, 10, 0, 5], [20, 500, 30, 10], [5, 40, 60, 20], [2, 10, 8, 80]]
+    summary = {"ood_test": {"global": {"score": 0.5, "confusion": c}}}
+    ref = research_metrics(np.asarray(c))
+    for m in ("F1_any_damage", "F1_damaged_aux", "mIoU_official", "IoU_damaged"):
+        assert _metric(summary, "ood_test", m) == pytest.approx(ref[m])
+    assert _metric(summary, "ood_test", "score") == 0.5
+    assert _metric({"ood_test": {"global": {"score": 0.5}}}, "ood_test", "F1_any_damage") is None
+    no_dmg = [[100, 0, 0, 0], [0, 50, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+    assert _metric({"ood_test": {"global": {"confusion": no_dmg}}}, "ood_test", "F1_damaged_aux") is None

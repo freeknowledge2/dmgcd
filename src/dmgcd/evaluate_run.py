@@ -56,6 +56,7 @@ from dmgcd.licenses import validate_track
 from dmgcd.logging_utils import setup_logging
 from dmgcd.metrics import DamageMetrics, metrics_from_confusion
 from dmgcd.models.registry import build_model
+from dmgcd.research_metrics import research_metrics
 from dmgcd.precision import load_precision_lock
 
 __all__ = [
@@ -95,12 +96,15 @@ def per_tile_name(tag: str) -> str:
 
 
 def named_metrics(conf: Any) -> dict[str, Any]:
-    """:func:`metrics_from_confusion` + ``confusion`` (nested list) + per-class ``F1_intact/damaged/destroyed``."""
+    """:func:`metrics_from_confusion` + ``confusion`` (nested list) + per-class ``F1_intact/damaged/destroyed`` +
+    ``research``: the research-protocol metrics of :func:`dmgcd.research_metrics.research_metrics` (F1_any_damage,
+    F1_destroyed / F1_damaged_aux undefined without GT positives, official BRIGHT IoU / mIoU / F1_clf, supports)."""
     c = np.asarray(conf, dtype=np.int64).reshape(4, 4)
     res = metrics_from_confusion(torch.as_tensor(c))
     res["confusion"] = c.tolist()
     for name, value in zip(CLASS_NAMES, res["F1_c"]):
         res[f"F1_{name}"] = value
+    res["research"] = research_metrics(c)
     return res
 
 
