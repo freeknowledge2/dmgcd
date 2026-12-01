@@ -2,7 +2,7 @@
 
 Inputs: dmgcd-code (with dmgcd.package / model_card / infer / data.extract_raw_pair), bright-tiles-512-v1, the output
 of notebook19ae978b67 v2 (runs with checkpoints + stage4/results), the output of notebookc6323b3522 v1 (stage5/:
-eval, calibration, stress, gallery). GPU T4 (one is enough), internet on (BRIGHT archives for the demo pair).
+eval, calibration, stress, gallery). GPU T4 x2 (the ablation uses both), internet on (BRIGHT archives for the demo pair).
 
 Cells:
   1. setup: code copy + pip, input discovery;
@@ -10,7 +10,8 @@ Cells:
   3. package with --track commercial -> must fail with exit 4 (license gate);
   4. extract one ood_test raw pair (noto-earthquake preferred) from the BRIGHT archives -> demo_pair/{pre,post,target}.tif;
   5. infer on the pair with the package (probabilities, GeoJSON) + agreement with target.tif (pixel confusion, score);
-  6. summary: report lines, MODEL_CARD.md, sizes.
+  6. SAR input ablation of all 7 runs (dmgcd.stress --families post_ablation; A on cuda:0, B on cuda:1);
+  7. summary: report lines, MODEL_CARD.md, sizes.
 
 Usage: python tools/kaggle/make_nb_stage6.py [--out <file.ipynb>] [--commit <sha>]
 """
@@ -113,6 +114,29 @@ else:
     print('infer skipped: package or demo pair missing', ART, (W / 'demo_pair' / 'pre.tif').exists())
 '''
 
+ABLATION = r'''
+# SAR input ablation (dmgcd.stress --families post_ablation): A runs on cuda:0, B runs on cuda:1, in parallel
+names = sorted(d.name for d in RUNS.iterdir() if (d / 'best.pt').exists())
+groups = {'A': [n for n in names if n.startswith('A_')], 'B': [n for n in names if n.startswith('B_')]}
+procs = {}
+for (g, ns), gpu in zip(groups.items(), (0, 1)):
+    cmd = [sys.executable, '-m', 'dmgcd.stress', '--runs', ','.join(str(RUNS / n) for n in ns), '--splits', 'test_iid,ood_test',
+           '--max-tiles', '1500', '--families', 'post_ablation', '--tiles-root', str(TILES), '--num-workers', '2', '--procs-per-node', '2',
+           '--device', f'cuda:{gpu}', '--out', str(W / 'sar_ablation' / g)]
+    procs[g] = (subprocess.Popen(cmd, cwd=REPO, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), time.time())
+for g, (p, t) in procs.items():
+    out = p.communicate()[0]
+    CODES[f'sar_ablation_{g}'] = p.returncode
+    print(f'===== sar_ablation_{g}: exit={p.returncode} ({(time.time() - t) / 60:.1f} min)')
+    print(out[-2500:])
+for g in procs:
+    f = W / 'sar_ablation' / g / 'report.json'
+    if f.exists():
+        for model, per in json.loads(f.read_text())['details'].get('sar_ablation', {}).items():
+            for split, v in per.items():
+                print(model, split, {k: (round(x['score'], 4), round(x['F1_loc'], 4), round(x['F1_dmg'], 4)) for k, x in v.items()})
+'''
+
 SUMMARY = r'''
 if ART is not None:
     print((ART / 'MODEL_CARD.md').read_text()[:6000])
@@ -126,12 +150,12 @@ def code(src: str) -> dict:
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": src.strip("\n").splitlines(keepends=True)}
 
 
-CELLS = [SETUP.replace("__COMMIT__", _commit()), PACKAGE, COMMERCIAL, EXTRACT, INFER, SUMMARY]
+CELLS = [SETUP.replace("__COMMIT__", _commit()), PACKAGE, COMMERCIAL, EXTRACT, INFER, ABLATION, SUMMARY]
 
 nb = {
     "cells": [{"cell_type": "markdown", "metadata": {}, "source": [
-        "# dmgcd - Stage 6: package (research), commercial gate, demo inference on an OOD pair\n",
-        "Accelerator: GPU T4, Internet: On. Inputs: dmgcd-code (Stage 6), bright-tiles-512-v1, notebook19ae978b67 v2 output, notebookc6323b3522 v1 output."]},
+        "# dmgcd - Stage 6: package (research), commercial gate, demo inference on an OOD pair, SAR input ablation\n",
+        "Accelerator: GPU T4 x2, Internet: On. Inputs: dmgcd-code (Stage 6), bright-tiles-512-v1, notebook19ae978b67 v2 output, notebookc6323b3522 v1 output."]},
         *[code(c) for c in CELLS]],
     "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python"}},
     "nbformat": 4, "nbformat_minor": 5,
