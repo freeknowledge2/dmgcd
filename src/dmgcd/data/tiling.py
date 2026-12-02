@@ -1,10 +1,12 @@
 """Streaming tiling of BRIGHT pre/post/target into uncompressed ZIP shards per split.
 
-``python -m dmgcd.data.tiling --config ... --meta <meta> --out <tiles_dir> [--resume] [--time-budget-h H]``
+``python -m dmgcd.data.tiling --config ... --meta <meta> --out <tiles_dir> [--resume] [--time-budget-h H] [--raw-ids <file>]``
 
 1. Tiles splits train, val_iid, test_iid, ood_test (+ ood_ext into ``<out>/restricted/`` with its own
    manifest when ``include_restricted``); ``discard`` is skipped. ``limit_events`` / ``max_pairs_per_event``
-   restrict the work (mini-runs).
+   restrict the work (mini-runs). ``--raw-ids <file>`` (one raw id per line) tiles exactly those images whatever
+   their split, ``discard`` included (they keep their split label, shards under ``<out>/discard/``); used to add
+   the images of the dmgcd buffer zone as a supplementary tile set without touching the main one.
 2. Pre members are read in archive-offset order (sequential HTTP ranges, prefetched by one background
    thread); posts come from a bounded buffer (256) filled in post-offset order, misses are read directly.
 3. Per pair: decode; shapes and CRS of pre/post/target must be equal and the image corners of pre/post
@@ -56,6 +58,7 @@ from dmgcd.platform_utils import register_shutdown_handlers, shutdown_requested
 
 __all__ = [
     "TILED_SPLITS",
+    "DISCARD_DIR",
     "RESTRICTED_DIR",
     "POST_BUFFER_PAIRS",
     "ESTIMATE_AFTER_PAIRS",
@@ -64,6 +67,7 @@ __all__ = [
     "STATS_MAX_TILES",
     "PairJob",
     "select_jobs",
+    "read_raw_ids",
     "corner_shift_px",
     "grids_match",
     "pad_to_multiple",
@@ -78,6 +82,7 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 TILED_SPLITS = ("train", "val_iid", "test_iid", "ood_test")
+DISCARD_DIR = "discard"
 RESTRICTED_DIR = "restricted"
 POST_BUFFER_PAIRS = 256
 ESTIMATE_AFTER_PAIRS = 100
@@ -104,11 +109,30 @@ class PairJob:
     metric_epsg: int
 
 
-def select_jobs(manifest: pd.DataFrame, splits: pd.DataFrame, cfg: BrightDataConfig) -> list[PairJob]:
-    """Pairs to tile (sorted by event, raw_id), honouring split selection, ``limit_events`` and ``max_pairs_per_event``.
+def read_raw_ids(path: Path) -> list[str]:
+    """Raw ids of a ``--raw-ids`` file: one per line, blank lines ignored, duplicates rejected.
 
     Raises:
-        DataIntegrityError: raw ids of the manifest and the split table differ.
+        DataIntegrityError: the file is empty or lists an id twice.
+    """
+    ids = [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not ids:
+        raise DataIntegrityError(f"{path}: no raw ids", context={"path": str(path)})
+    dup = sorted({r for r in ids if ids.count(r) > 1})
+    if dup:
+        raise DataIntegrityError(f"{path}: duplicate raw ids {dup[:20]}", context={"path": str(path), "duplicates": dup[:20]})
+    return ids
+
+
+def select_jobs(manifest: pd.DataFrame, splits: pd.DataFrame, cfg: BrightDataConfig, raw_ids: list[str] | None = None) -> list[PairJob]:
+    """Pairs to tile (sorted by event, raw_id), honouring split selection, ``limit_events`` and ``max_pairs_per_event``.
+
+    Args:
+        raw_ids: tile exactly these raw ids, whatever their split (``discard`` and restricted included);
+            the split selection, ``limit_events`` and ``max_pairs_per_event`` are then not applied.
+
+    Raises:
+        DataIntegrityError: raw ids of the manifest and the split table differ, or ``raw_ids`` names unknown ids.
     """
     a, b = set(manifest["raw_id"]), set(splits["raw_id"])
     if a != b:
@@ -118,13 +142,21 @@ def select_jobs(manifest: pd.DataFrame, splits: pd.DataFrame, cfg: BrightDataCon
             context={"examples": diff[:20]},
         )
     df = manifest.merge(splits[["raw_id", "split"]], on="raw_id", how="inner")
-    wanted = set(TILED_SPLITS) | ({"ood_ext"} if cfg.include_restricted else set())
-    df = df[df["split"].isin(wanted)]
-    if cfg.limit_events is not None:
-        df = df[df["event"].isin(cfg.limit_events)]
-    df = df.sort_values(["event", "raw_id"])
-    if cfg.max_pairs_per_event is not None:
-        df = df.groupby("event", sort=True).head(cfg.max_pairs_per_event)
+    if raw_ids is not None:
+        unknown = sorted(set(raw_ids) - a)
+        if unknown:
+            raise DataIntegrityError(
+                f"{len(unknown)} requested raw_id(s) not in manifest_raw, e.g. {unknown[:20]}", context={"examples": unknown[:20]}
+            )
+        df = df[df["raw_id"].isin(set(raw_ids))].sort_values(["event", "raw_id"])
+    else:
+        wanted = set(TILED_SPLITS) | ({"ood_ext"} if cfg.include_restricted else set())
+        df = df[df["split"].isin(wanted)]
+        if cfg.limit_events is not None:
+            df = df[df["event"].isin(cfg.limit_events)]
+        df = df.sort_values(["event", "raw_id"])
+        if cfg.max_pairs_per_event is not None:
+            df = df.groupby("event", sort=True).head(cfg.max_pairs_per_event)
     return [
         PairJob(
             raw_id=r.raw_id,
@@ -381,6 +413,7 @@ class TilingRun:
         out_dir: tiles directory.
         resume: continue from ``tiling_progress.jsonl``.
         time_budget_h: stop cleanly (status PARTIAL) after this many hours; ``None`` = unlimited.
+        raw_ids: tile exactly these raw ids (see :func:`select_jobs`); ``None`` = the configured selection.
         source_factory: builds the :class:`BrightSource` (tests inject sessions here).
     """
 
@@ -392,6 +425,7 @@ class TilingRun:
         *,
         resume: bool = False,
         time_budget_h: float | None = None,
+        raw_ids: list[str] | None = None,
         source_factory: Callable[[BrightDataConfig], BrightSource] = BrightSource,
     ) -> None:
         self.cfg = cfg
@@ -403,14 +437,17 @@ class TilingRun:
         self.manifest = read_parquet(self.meta_dir / "manifest_raw.parquet")
         self.splits_path = self.meta_dir / "splits.parquet"
         self.splits = read_parquet(self.splits_path)
-        self.jobs = select_jobs(self.manifest, self.splits, cfg)
+        self.raw_ids = None if raw_ids is None else sorted(raw_ids)
+        self.jobs = select_jobs(self.manifest, self.splits, cfg, self.raw_ids)
         self.t0 = time.monotonic()
 
     # ------------------------------------------------------------------ config/state
     def _tiling_hash(self) -> str:
         c = self.cfg
+        selection: dict[str, Any] = {} if self.raw_ids is None else {"raw_ids": self.raw_ids}
         return config_hash(
             {
+                **selection,
                 "hf_repo": c.hf_repo,
                 "hf_revision": c.hf_revision,
                 "tile_size": c.tile_size,
@@ -430,7 +467,7 @@ class TilingRun:
         return self.out / RESTRICTED_DIR / split if split == "ood_ext" else self.out / split
 
     def _all_split_dirs(self) -> list[Path]:
-        return [self.out / s for s in TILED_SPLITS] + [self.out / RESTRICTED_DIR]
+        return [self.out / s for s in TILED_SPLITS] + [self.out / DISCARD_DIR, self.out / RESTRICTED_DIR]
 
     def _clean_outputs(self) -> None:
         for d in self._all_split_dirs():
@@ -755,7 +792,8 @@ class TilingRun:
             atomic_write_json(self.out / "stats.json", stats)
         n_attempted = len(progress)
         mismatch_frac = len(excluded) / n_attempted if n_attempted else 0.0
-        per_split = {s: int((main_tiles["split"] == s).sum()) if len(main_tiles) else 0 for s in TILED_SPLITS}
+        present = sorted(set(main_tiles["split"]) - set(TILED_SPLITS)) if len(main_tiles) else []
+        per_split = {s: int((main_tiles["split"] == s).sum()) if len(main_tiles) else 0 for s in (*TILED_SPLITS, *present)}
         per_event: dict[str, dict[str, int]] = {}
         if len(tiles):
             for (ev, s), n in tiles.groupby(["event", "split"]).size().items():
@@ -806,6 +844,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--time-budget-h", type=float, default=11.25)
+    p.add_argument("--raw-ids", type=Path, default=None, help="file with one raw id per line: tile exactly these (any split)")
     p.add_argument("--log-level", default="INFO")
     return p.parse_args(argv)
 
@@ -816,7 +855,8 @@ def main(argv: list[str]) -> CliResult:
     args = _parse_args(argv)
     setup_logging(args.out, args.log_level)
     cfg = load_bright_config(args.config)
-    run = TilingRun(cfg, args.meta, args.out, resume=args.resume, time_budget_h=args.time_budget_h)
+    raw_ids = None if args.raw_ids is None else read_raw_ids(args.raw_ids)
+    run = TilingRun(cfg, args.meta, args.out, resume=args.resume, time_budget_h=args.time_budget_h, raw_ids=raw_ids)
     report = run.run()
     summary = [
         f"tiling: {report['status']} codec={report['codec']} pairs {report['pairs_done']}/{report['pairs_total']} "
