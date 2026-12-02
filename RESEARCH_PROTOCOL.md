@@ -98,6 +98,10 @@ i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest tw
   `physical_db` dla dB, `none` przy wyniku nierozstrzygniętym.
 - **Runda 0:** `configs/train_A_bright_official.yaml` (1 seed, 25 000 it, niezmieniony potok), ewaluacja test_iid
   oficjalnego splitu, `python -m dmgcd.gates g2 --run <run> --round 0`.
+- **Wykonanie na Kaggle (`tools/kaggle/make_nb_g2.py`):** runda 0 trenuje na GPU 0, a ramię diagnostyczne
+  (według sondy: `..._sar_none.yaml` albo `..._sar_db.yaml`, seed 0) równolegle na GPU 1, bez dodatkowego czasu sesji.
+  Ramię diagnostyczne wchodzi do decyzji (`--round 1`) wyłącznie, gdy runda 0 da REPAIR albo BORDERLINE; w przeciwnym
+  razie jest raportowane tylko informacyjnie. Przegląd wag `DamageLoss` i normalizacji pre/post pozostaje ręczny.
 - **Reguły:**
   - **PASS:** IoU_damaged ≥ 0,30 i mIoU ≥ 0,60. Przechodzimy do G3.
   - **REPAIR:** IoU_damaged < 0,25. Dokładnie jedna runda diagnostyki:

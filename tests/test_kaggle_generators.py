@@ -12,7 +12,7 @@ import pytest
 GEN = Path(__file__).resolve().parents[1] / "tools" / "kaggle"
 
 
-@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py", "make_nb_stage6.py", "make_nb_g1.py"])
+@pytest.mark.parametrize("name", ["make_nb_stage4.py", "make_nb_stage5.py", "make_nb_stage6.py", "make_nb_g1.py", "make_nb_g2.py"])
 def test_generator_cells_compile(name: str, tmp_path: Path) -> None:
     out = tmp_path / "nb.ipynb"
     subprocess.run([sys.executable, str(GEN / name), "--out", str(out)], check=True, capture_output=True, text=True)
@@ -39,3 +39,13 @@ def test_g1_notebook_trains_optical_only_and_decides(tmp_path: Path) -> None:
                   "A_optical_only_s{s}' for s in (0, 1)", "A_r34_s{s}' for s in (0, 1)", "--seed {seed}", "G1 DECISION"):
         assert token in text, token
     assert "--config configs/train_A.yaml" not in text  # the baseline is reused from Stage 4, never retrained here
+
+
+def test_g2_notebook_relabels_trains_official_and_decides(tmp_path: Path) -> None:
+    out = tmp_path / "nb.ipynb"
+    subprocess.run([sys.executable, str(GEN / "make_nb_g2.py"), "--out", str(out)], check=True, capture_output=True, text=True)
+    text = "".join("".join(c["source"]) for c in json.loads(out.read_text(encoding="utf-8"))["cells"])
+    for token in ("dmgcd.data.official_split", "train_A_bright_official.yaml", "train_A_bright_official_sar_none.yaml",
+                  "'g2'", "'--round', str(round_)", "'--checkpoint', 'last'", "--splits', 'val_iid,test_iid'", "G2 DECISION"):
+        assert token in text, token
+    assert "ood_test" not in text  # the official split has no OOD part
