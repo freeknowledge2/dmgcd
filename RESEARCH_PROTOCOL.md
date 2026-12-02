@@ -102,6 +102,13 @@ i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest tw
   (według sondy: `..._sar_none.yaml` albo `..._sar_db.yaml`, seed 0) równolegle na GPU 1, bez dodatkowego czasu sesji.
   Ramię diagnostyczne wchodzi do decyzji (`--round 1`) wyłącznie, gdy runda 0 da REPAIR albo BORDERLINE; w przeciwnym
   razie jest raportowane tylko informacyjnie. Przegląd wag `DamageLoss` i normalizacji pre/post pozostaje ręczny.
+- **Kafle dla oficjalnego splitu (2026-12-02):** `bright-tiles-512-v1` nie zawiera 418 obrazów, które split dmgcd
+  odrzucił buforem 60 m (`discard`), a oficjalne listy ich używają (pokrycie 86,7–88% < progu 0,9; diagnoza na CPU:
+  wszystkie brakujące to obrazy z bufora, rozkład 7 zdarzeń zgodny co do sztuki z `splits.log`). Uzupełnienie:
+  `dmgcd.data.tiling --raw-ids` (ta sama konfiguracja Stage 1, `config_hash` 21dcd0b6…) → osobny zbiór
+  `bright-tiles-512-v1-buffer418` (split `discard`, katalog shardów `discard/`); główny zbiór i jego manifest pozostają
+  bez zmian (Stage 4 / G1 są odtwarzalne). Notatnik łączy oba przez `dmgcd.data.merge_tiles` (dowiązania, `stats.json`
+  i `meta/` głównego zbioru) i relabeluje połączony manifest; próg pokrycia 0,9 bez zmian, sprawdzany per split.
 - **Reguły:**
   - **PASS:** IoU_damaged ≥ 0,30 i mIoU ≥ 0,60. Przechodzimy do G3.
   - **REPAIR:** IoU_damaged < 0,25. Dokładnie jedna runda diagnostyki:

@@ -1,7 +1,11 @@
 # Research gate G2 (RESEARCH_PROTOCOL.md): Baseline A trained on the OFFICIAL BRIGHT standard split (round 0 = the
-# unchanged pipeline, legacy SAR augmentation). The manifest is a relabelling of bright-tiles-512-v1 written by
-#   python -m dmgcd.data.official_split --manifest <tiles_root>/manifest_tiles.parquet --out /kaggle/working/official
+# unchanged pipeline, legacy SAR augmentation). Tiles: bright-tiles-512-v1 (frozen) + bright-tiles-512-v1-buffer418
+# (the 418 images of the dmgcd 60 m buffer zone, which the official lists use but dmgcd never tiled), merged by
+#   python -m dmgcd.data.merge_tiles --main <bright-tiles-512-v1>/tiles --extra <buffer418>/tiles_buffer418 --out /kaggle/working/tiles_official
+# (symlinks; stats.json and meta/ of the main set). The manifest is the relabelling of the merged manifest written by
+#   python -m dmgcd.data.official_split --manifest /kaggle/working/tiles_official/manifest_tiles.parquet --out /kaggle/working/official
 # (train_set -> train, val_set -> val_iid, test_set -> test_iid; images in no list -> discard). Evaluate test_iid with
 # dmgcd.evaluate_run --checkpoints last and decide with  python -m dmgcd.gates g2 --run <run_dir> --round 0.
 base: train_A.yaml
+tiles_root: /kaggle/working/tiles_official
 manifest: /kaggle/working/official/manifest_tiles_official.parquet

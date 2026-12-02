@@ -46,6 +46,7 @@ def test_g2_notebook_relabels_trains_official_and_decides(tmp_path: Path) -> Non
     subprocess.run([sys.executable, str(GEN / "make_nb_g2.py"), "--out", str(out)], check=True, capture_output=True, text=True)
     text = "".join("".join(c["source"]) for c in json.loads(out.read_text(encoding="utf-8"))["cells"])
     for token in ("dmgcd.data.official_split", "train_A_bright_official.yaml", "train_A_bright_official_sar_none.yaml",
-                  "'g2'", "'--round', str(round_)", "'--checkpoint', 'last'", "--splits', 'val_iid,test_iid'", "G2 DECISION"):
+                  "'g2'", "'--round', str(round_)", "'--checkpoint', 'last'", "--splits', 'val_iid,test_iid'", "G2 DECISION",
+                  "dmgcd.data.merge_tiles", "tiles_buffer418", "'--min-coverage', '0.9'", "coverage'] >= 0.9", "'--tiles', str(MERGED)"):
         assert token in text, token
     assert "ood_test" not in text  # the official split has no OOD part

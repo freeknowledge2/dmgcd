@@ -1,12 +1,15 @@
 """Build dmgcd_g2.ipynb: research gate G2 (calibration on the official BRIGHT split) on Kaggle 2xT4, see RESEARCH_PROTOCOL.md.
 
-Inputs: dmgcd-code (with dmgcd.gates, dmgcd.data.official_split and the train_A_bright_official*.yaml configs) and
-bright-tiles-512-v1; only when a previous G2 session was cut, also the output of that session (runs/A_official*_s0 with
+Inputs: dmgcd-code (with dmgcd.gates, dmgcd.data.official_split, dmgcd.data.merge_tiles and the
+train_A_bright_official*.yaml configs), bright-tiles-512-v1 (frozen) and bright-tiles-512-v1-buffer418 (the 418 images of
+the dmgcd 60 m buffer zone, tiled with dmgcd.data.tiling --raw-ids; the official lists use them); only when a previous G2 session was cut, also the output of that session (runs/A_official*_s0 with
 last.pt). GPU T4 x2, internet on (pip install, timm ResNet-34 ImageNet weights).
 
 Cells:
   1. setup: code copy + pip, input discovery, session clock, helpers;
-  2. python -m dmgcd.data.official_split -> /kaggle/working/official/manifest_tiles_official.parquet + coverage.json;
+  2. python -m dmgcd.data.merge_tiles (main + buffer418 -> /kaggle/working/tiles_official, symlinks) and
+     python -m dmgcd.data.official_split on the merged manifest (min coverage 0.9, asserted per split)
+     -> /kaggle/working/official/manifest_tiles_official.parquet + coverage.json (copied to g2/);
   3. SAR scale probe (CPU) -> radiometry of the single diagnostic arm (none, or physical_db when DB_LIKE);
   4. prewarm of the official train, val_iid, test_iid tiles;
   5. training in parallel: round 0 = configs/train_A_bright_official.yaml (seed 0, unchanged pipeline) on GPU 0 and the
@@ -33,6 +36,7 @@ SESSION_H = 11.25
 W = Path('/kaggle/working')
 OUT = W / 'g2'
 OFFICIAL = W / 'official'
+MERGED = W / 'tiles_official'
 RUNS = W / 'runs'
 OUT.mkdir(parents=True, exist_ok=True)
 RUNS.mkdir(parents=True, exist_ok=True)
@@ -42,19 +46,23 @@ shutil.rmtree(REPO, ignore_errors=True)
 shutil.copytree(src, REPO)
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-e', '.[dev,geo]', '-q'], cwd=REPO, check=True)
 ENV = {**os.environ, 'DMGCD_ROOT': str(REPO), 'PYTHONUNBUFFERED': '1'}
-for mod in ('gates.py', 'research_metrics.py', 'data/sar_scale_probe.py', 'data/official_split.py'):
+for mod in ('gates.py', 'research_metrics.py', 'data/sar_scale_probe.py', 'data/official_split.py', 'data/merge_tiles.py'):
     assert (REPO / 'src' / 'dmgcd' / mod).exists(), f'dmgcd-code input lacks src/dmgcd/{mod}: upload the research-protocol version'
 for cfg in ('train_A_bright_official.yaml', 'train_A_bright_official_sar_none.yaml', 'train_A_bright_official_sar_db.yaml'):
     assert (REPO / 'configs' / cfg).exists(), f'dmgcd-code input lacks configs/{cfg}'
 TILES = Path(sorted(glob.glob('/kaggle/input/**/tiles/manifest_tiles.parquet', recursive=True))[0]).parent
+supp = sorted(glob.glob('/kaggle/input/**/tiles_buffer418/manifest_tiles.parquet', recursive=True))
+assert supp, 'bright-tiles-512-v1-buffer418 is not mounted (add it as an input)'
+SUPP = Path(supp[0]).parent
 import yaml
 want_tiles = yaml.safe_load((REPO / 'configs' / 'train_A.yaml').read_text())['tiles_root']
 assert str(TILES) == want_tiles, f'tiles mounted at {TILES}, train_A.yaml expects {want_tiles}'
-want_manifest = yaml.safe_load((REPO / 'configs' / 'train_A_bright_official.yaml').read_text())['manifest']
-assert want_manifest == str(OFFICIAL / 'manifest_tiles_official.parquet'), f'train_A_bright_official.yaml expects the manifest at {want_manifest}'
+off_cfg = yaml.safe_load((REPO / 'configs' / 'train_A_bright_official.yaml').read_text())
+assert off_cfg['manifest'] == str(OFFICIAL / 'manifest_tiles_official.parquet'), f"train_A_bright_official.yaml expects the manifest at {off_cfg['manifest']}"
+assert off_cfg['tiles_root'] == str(MERGED), f"train_A_bright_official.yaml expects the tiles at {off_cfg['tiles_root']}"
 ROUND0 = RUNS / 'A_official_s0'
 DIAG_CONFIG = {'none': 'train_A_bright_official_sar_none.yaml', 'physical_db': 'train_A_bright_official_sar_db.yaml'}
-print('code', src, '| tiles', TILES)
+print('code', src, '| tiles', TILES, '| buffer418', SUPP)
 print(subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv'], capture_output=True, text=True).stdout)
 CODES = {}
 
@@ -90,11 +98,19 @@ def wait(*procs):
 
 
 OFFICIAL_SPLIT = r'''
-run('official_split', ['dmgcd.data.official_split', '--manifest', str(TILES / 'manifest_tiles.parquet'), '--out', str(OFFICIAL)])
+if not (MERGED / 'merge_report.json').exists():
+    run('merge_tiles', ['dmgcd.data.merge_tiles', '--main', str(TILES), '--extra', str(SUPP), '--out', str(MERGED)])
+merge = json.loads((MERGED / 'merge_report.json').read_text())
+for s in merge['sources']:
+    print('source', s['root'], s['n_tiles'], 'tiles', s['n_raw'], 'raw', s['tiles_per_split'])
+shutil.copy(MERGED / 'merge_report.json', OUT / 'merge_report.json')
+run('official_split', ['dmgcd.data.official_split', '--manifest', str(MERGED / 'manifest_tiles.parquet'), '--min-coverage', '0.9', '--out', str(OFFICIAL)])
 cov = json.loads((OFFICIAL / 'coverage.json').read_text())
+shutil.copy(OFFICIAL / 'coverage.json', OUT / 'coverage.json')
 for s, v in cov['per_split'].items():
     print(f"{s:9s} tiles {v['n_tiles']:6d}  coverage {v['coverage']:.1%} of {v['listed_in_tiled_events']} listed images in tiled events")
 print('events not tiled (restricted):', cov['restricted_events_not_tiled'], '| discard tiles', cov['n_tiles_discard'])
+assert all(v['coverage'] >= 0.9 for v in cov['per_split'].values()), 'official split coverage below 0.9'
 assert (OFFICIAL / 'manifest_tiles_official.parquet').exists()
 '''
 
@@ -108,7 +124,7 @@ print('probe verdict', probe['verdict'], '-> diagnostic arm', DIAG_CONFIG[diag_m
 '''
 
 PREWARM = r'''
-run('prewarm', ['dmgcd.data.prewarm', '--tiles', str(TILES), '--manifest', str(OFFICIAL / 'manifest_tiles_official.parquet'),
+run('prewarm', ['dmgcd.data.prewarm', '--tiles', str(MERGED), '--manifest', str(OFFICIAL / 'manifest_tiles_official.parquet'),
                 '--out', str(OUT / 'prewarm'), '--splits', 'train,val_iid,test_iid', '--threads', '64'])
 '''
 

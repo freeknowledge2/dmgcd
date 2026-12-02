@@ -41,7 +41,8 @@ def test_optical_only_differs_only_by_input_mode() -> None:
 def test_bright_official_configs() -> None:
     a = load_config_dict(CONFIGS / "train_A.yaml")
     off = load_config_dict(CONFIGS / "train_A_bright_official.yaml")
-    assert _diff(a, off) == {"manifest"} and off["manifest"].endswith("manifest_tiles_official.parquet")
+    assert _diff(a, off) == {"manifest", "tiles_root"} and off["manifest"].endswith("manifest_tiles_official.parquet")
+    assert off["tiles_root"] == "/kaggle/working/tiles_official"  # main tiles + buffer418 merged by dmgcd.data.merge_tiles
     for name, aug in (("train_A_bright_official_sar_none.yaml", "configs/aug_sar_none.yaml"),
                       ("train_A_bright_official_sar_db.yaml", "configs/aug_sar_physical_db.yaml")):
         d = load_config_dict(CONFIGS / name)
