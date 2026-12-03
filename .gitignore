@@ -32,3 +32,5 @@ kaggle.json
 access_token
 *.ipynb
 .ipynb_checkpoints/
+# light G2 run reports are results, not run outputs
+!results/g2/runs/
