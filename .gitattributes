@@ -1,0 +1,9 @@
+# Normalise text files to LF in the repository (UTF-8 without BOM, see tests/test_text_encoding.py).
+* text=auto
+*.md text eol=lf
+*.py text eol=lf
+*.png binary
+*.jpg binary
+*.tif binary
+*.parquet binary
+*.pt binary

@@ -7,13 +7,13 @@ poprzedniej wersji raportuje się bez zmian. Progi są też zapisane w kodzie (`
 
 ## 1. Cel
 
-**Cel naukowy:** zmierzyć rzeczywisty wkład obrazowania SAR po zdarzeniu oraz przestrzenne uogólnianie (IID vs OOD)
+**Cel naukowy:** zmierzyć rzeczywisty wkład obrazowania SAR po zdarzeniu oraz zdolność uogólniania przestrzennego (IID vs OOD)
 w ocenie uszkodzeń budynków na benchmarku BRIGHT, przy rygorystycznym podziale bez przestrzennego wycieku.
 
 **Pytania badawcze:**
-1. **Q1 (G1):** czy model optyka pre + SAR post klasyfikuje uszkodzenia lepiej niż ta sama architektura bez informacji
-   SAR, na test_iid i na zdarzeniach OOD?
-2. **Q2 (G2):** czy nasz potok na oficjalnym splicie BRIGHT osiąga poziom literatury? Jeśli tak, różnica między naszym
+1. **Q1 (G1):** czy model korzystający z optyki sprzed zdarzenia i SAR po zdarzeniu klasyfikuje uszkodzenia lepiej niż ta
+   sama architektura bez informacji SAR, na test_iid i na zdarzeniach OOD?
+2. **Q2 (G2):** czy nasz potok na oficjalnym splicie BRIGHT osiąga poziom wyników z literatury? Jeśli tak, różnica między naszym
    splitem a literaturą wynika z rygoru przestrzennego, a nie z błędu potoku.
 3. **Q3 (G3):** czy jedna, wcześniej zarejestrowana zmiana poprawia wykorzystanie SAR na OOD?
 
@@ -32,7 +32,7 @@ w ocenie uszkodzeń budynków na benchmarku BRIGHT, przy rygorystycznym podziale
 Znane ograniczenia, raportowane przy każdym wyniku:
 - W test_iid 96% pikseli „uszkodzony” pochodzi z turkey-earthquake, a w val_iid 49% z 36 kafli libya-flood.
 - OOD obejmuje tylko 3 zdarzenia.
-- Zdarzenia restricted (ukraine, mexico, myanmar) nie są pocięte na kafle, więc oficjalny split jest pokryty tylko dla
+- Zdarzenia z ograniczoną licencją (restricted: ukraine, mexico, myanmar) nie są pocięte na kafle, więc oficjalny split jest pokryty tylko dla
   11 zdarzeń R-core (`coverage.json`).
 
 ## 3. Metryki
@@ -60,11 +60,11 @@ test `tests/test_research_metrics.py`.
   zdarzeniach, w których jest zdefiniowana i ma wsparcie ≥ 10 000 pikseli GT danej klasy (`MIN_SUPPORT_PX`).
   - Zbiór zdarzeń ustala się na pełnej próbie i jest wspólny dla porównywanych modeli.
   - Raport podaje średnią ± SD po seedach oraz medianę i IQR po zdarzeniach.
-- **Niepewność:** sparowany cluster bootstrap po scenach (`raw_id`), z losowaniem w obrębie zdarzeń, 1000 prób, seed 0.
+- **Niepewność:** sparowany bootstrap klastrowy po scenach (`raw_id`), z losowaniem w obrębie zdarzeń, 1000 prób, seed 0.
   Każdy run obu modeli dostaje to samo losowanie. Raportuje się 95% CI różnicy (percentylowe) oraz P(Δ>0).
 - **Checkpoint:** `last.pt` jest punktem raportowania naukowego. `best.pt` (wybór na val_iid) to kolumna pomocnicza do
   analizy przeuczenia.
-- Score `0,3·F1_loc + 0,7·F1_dmg` (średnia harmoniczna 3 klas) zostaje w raportach dla ciągłości, ale **nie jest
+- Wskaźnik score `0,3·F1_loc + 0,7·F1_dmg` (średnia harmoniczna 3 klas) pozostaje w raportach dla ciągłości, ale **nie jest
   metryką decyzyjną**.
 
 ## 4. Bramki i reguły decyzji (zarejestrowane z góry)
@@ -100,8 +100,8 @@ i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest tw
   oficjalnego splitu, `python -m dmgcd.gates g2 --run <run> --round 0`.
 - **Wykonanie na Kaggle (`tools/kaggle/make_nb_g2.py`):** runda 0 trenuje na GPU 0, a ramię diagnostyczne
   (według sondy: `..._sar_none.yaml` albo `..._sar_db.yaml`, seed 0) równolegle na GPU 1, bez dodatkowego czasu sesji.
-  Ramię diagnostyczne wchodzi do decyzji (`--round 1`) wyłącznie, gdy runda 0 da REPAIR albo BORDERLINE; w przeciwnym
-  razie jest raportowane tylko informacyjnie. Przegląd wag `DamageLoss` i normalizacji pre/post pozostaje ręczny.
+  Ramię diagnostyczne wchodzi do decyzji (`--round 1`) wyłącznie wtedy, gdy runda 0 da REPAIR albo BORDERLINE; w przeciwnym
+  razie jest raportowane tylko informacyjnie. Przegląd wag `DamageLoss` i normalizacji pre/post wykonuje się ręcznie.
 - **Kafle dla oficjalnego splitu (2026-12-02):** `bright-tiles-512-v1` nie zawiera 418 obrazów, które split dmgcd
   odrzucił buforem 60 m (`discard`), a oficjalne listy ich używają (pokrycie 86,7–88% < progu 0,9; diagnoza na CPU:
   wszystkie brakujące to obrazy z bufora, rozkład 7 zdarzeń zgodny co do sztuki z `splits.log`). Uzupełnienie:
@@ -137,8 +137,8 @@ i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest tw
 - **I4:** G3 = STOP_I4.
 - **I5:** łączny koszt G0–G3 przekracza 25 h GPU albo 2 tygodnie kalendarzowe bez rozstrzygnięcia.
 
-Po spełnieniu któregokolwiek kryterium nie wprowadza się dalszych zmian architektury. Powstaje raport naukowy z wynikiem,
-także negatywnym.
+Po spełnieniu któregokolwiek kryterium nie wprowadza się dalszych zmian architektury. Zamiast tego powstaje raport
+naukowy z uzyskanym wynikiem, także negatywnym.
 
 ## 6. Kompatybilność wsteczna
 
