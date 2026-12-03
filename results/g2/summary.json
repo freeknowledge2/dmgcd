@@ -1,0 +1,19 @@
+{
+ "codes": {
+  "merge_tiles": 0,
+  "official_split": 0,
+  "sar_scale_probe": 0,
+  "prewarm": 0,
+  "train_official": 0,
+  "eval_A_official_s0": 0,
+  "eval_A_official_sar_none_s0": 0,
+  "decision_round0": 0,
+  "decision_round1": 0
+ },
+ "elapsed_h": 3.475,
+ "size_GB": 2.236,
+ "g2_round0": "REPAIR",
+ "g2_decision": "STOP_I3",
+ "diagnostic_arm": "A_official_sar_none_s0",
+ "sar_scale_verdict": "UNDETERMINED"
+}

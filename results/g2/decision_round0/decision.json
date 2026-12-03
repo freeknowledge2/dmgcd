@@ -1,0 +1,39 @@
+{
+  "gate": "G2",
+  "decision": "REPAIR",
+  "reasons": [
+    "IoU_damaged = 0.2044, mIoU = 0.6152 (round 0)",
+    "IoU_damaged < 0.25: one diagnostic round allowed (sar_aug_mode none vs physical_db, DamageLoss weights, pre/post normalisation)"
+  ],
+  "thresholds": {
+    "pass_iou_damaged": 0.3,
+    "pass_miou": 0.6,
+    "repair_iou_damaged": 0.25,
+    "split": "test_iid"
+  },
+  "round": 0,
+  "protocol": "1.0 (2026-12-01)",
+  "run": "/kaggle/working/runs/A_official_s0",
+  "checkpoint": "last",
+  "metrics": {
+    "F1_any_damage": 0.6617089512320393,
+    "FPR_any_damage": 0.023299372505735393,
+    "F1_intact": 0.910464367682332,
+    "F1_damaged_aux": 0.36214508125982847,
+    "F1_destroyed": 0.7483252973990443,
+    "F1_loc": 0.8831801755135785,
+    "IoU_background": 0.9594700656639951,
+    "IoU_intact": 0.7386895698885132,
+    "IoU_damaged": 0.2043552218003907,
+    "IoU_destroyed": 0.5583865995236064,
+    "mIoU_official": 0.6152253642191263,
+    "F1_clf_official": 0.5773691338500809,
+    "px_gt_building": 108508502.0,
+    "px_gt_intact": 95139515.0,
+    "px_gt_damaged": 5436711.0,
+    "px_gt_destroyed": 7932276.0,
+    "px_gt_any_damage": 13368987.0,
+    "px_valid": 730857472.0
+  },
+  "computed_at": "2026-12-02T20:43:47+00:00"
+}

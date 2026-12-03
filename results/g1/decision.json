@@ -1,0 +1,163 @@
+{
+  "gate": "G1",
+  "decision": "PASS",
+  "reasons": [
+    "test_iid: ΔF1_any_damage = 0.141 (95% CI [0.072; 0.216], P(Δ>0) = 1.00, events ['haiti-earthquake', 'la_palma-volcano', 'morocco-earthquake', 'turkey-earthquake'])",
+    "ood_test: ΔF1_any_damage = 0.008 (95% CI [-0.068; 0.070], P(Δ>0) = 0.52, events ['bata-explosion', 'marshall-wildfire', 'noto-earthquake'])",
+    "PASS: Δ ≥ 0.02 and CI lower bound > 0 on ['test_iid']"
+  ],
+  "thresholds": {
+    "metric": "F1_any_damage",
+    "min_delta": 0.02,
+    "decision_split": "ood_test",
+    "splits": [
+      "test_iid",
+      "ood_test"
+    ]
+  },
+  "protocol": "1.0 (2026-12-01)",
+  "checkpoint": "last",
+  "sar": [
+    "/kaggle/input/notebooks/johnberret/notebook19ae978b67/runs/A_r34_s0",
+    "/kaggle/input/notebooks/johnberret/notebook19ae978b67/runs/A_r34_s1"
+  ],
+  "optical": [
+    "/kaggle/working/runs/A_optical_only_s0",
+    "/kaggle/working/runs/A_optical_only_s1"
+  ],
+  "bootstrap": {
+    "test_iid": {
+      "F1_any_damage": {
+        "metric": "F1_any_damage",
+        "diff": 0.14115423530205162,
+        "x_mean": 0.18619709748600463,
+        "y_mean": 0.045042862183952995,
+        "x_per_run": {
+          "A_r34_s0": 0.20019485083061914,
+          "A_r34_s1": 0.17219934414139013
+        },
+        "y_per_run": {
+          "A_optical_only_s0": 0.035318654649282494,
+          "A_optical_only_s1": 0.0547670697186235
+        },
+        "median": 0.14236759653754158,
+        "ci_low": 0.07244961723748045,
+        "ci_high": 0.2159132749402793,
+        "frac_positive": 1.0,
+        "p_boot": 0.0,
+        "n_boot": 1000,
+        "seed": 0,
+        "events": [
+          "haiti-earthquake",
+          "la_palma-volcano",
+          "morocco-earthquake",
+          "turkey-earthquake"
+        ],
+        "n_clusters": 562,
+        "per_event_diff": {
+          "haiti-earthquake": 0.0,
+          "la_palma-volcano": 0.5223157179949042,
+          "morocco-earthquake": 0.002055709095818736,
+          "turkey-earthquake": 0.040245514117483644
+        }
+      },
+      "F1_destroyed": {
+        "metric": "F1_destroyed",
+        "diff": 0.2757415428946855,
+        "x_mean": 0.3369585912515175,
+        "y_mean": 0.06121704835683202,
+        "x_per_run": {
+          "A_r34_s0": 0.3744386340358833,
+          "A_r34_s1": 0.29947854846715166
+        },
+        "y_per_run": {
+          "A_optical_only_s0": 0.03784256764962966,
+          "A_optical_only_s1": 0.08459152906403437
+        },
+        "median": 0.27302136797476473,
+        "ci_low": 0.13978589708837366,
+        "ci_high": 0.4018715433284508,
+        "frac_positive": 1.0,
+        "p_boot": 0.0,
+        "n_boot": 1000,
+        "seed": 0,
+        "events": [
+          "la_palma-volcano",
+          "turkey-earthquake"
+        ],
+        "n_clusters": 562,
+        "per_event_diff": {
+          "la_palma-volcano": 0.5255029403754653,
+          "turkey-earthquake": 0.025980145413905642
+        }
+      }
+    },
+    "ood_test": {
+      "F1_any_damage": {
+        "metric": "F1_any_damage",
+        "diff": 0.00845692292159625,
+        "x_mean": 0.1430869919223577,
+        "y_mean": 0.13463006900076144,
+        "x_per_run": {
+          "A_r34_s0": 0.14234580500552244,
+          "A_r34_s1": 0.14382817883919297
+        },
+        "y_per_run": {
+          "A_optical_only_s0": 0.14520119768289122,
+          "A_optical_only_s1": 0.12405894031863167
+        },
+        "median": 0.0022768366729652156,
+        "ci_low": -0.06777048522095239,
+        "ci_high": 0.06993563535872524,
+        "frac_positive": 0.521,
+        "p_boot": 0.958,
+        "n_boot": 1000,
+        "seed": 0,
+        "events": [
+          "bata-explosion",
+          "marshall-wildfire",
+          "noto-earthquake"
+        ],
+        "n_clusters": 263,
+        "per_event_diff": {
+          "bata-explosion": -0.04544267191463178,
+          "marshall-wildfire": 0.035516881827634794,
+          "noto-earthquake": 0.035296558851785786
+        }
+      },
+      "F1_destroyed": {
+        "metric": "F1_destroyed",
+        "diff": 0.0060738925970267865,
+        "x_mean": 0.11566449698797292,
+        "y_mean": 0.10959060439094613,
+        "x_per_run": {
+          "A_r34_s0": 0.08610502682328569,
+          "A_r34_s1": 0.14522396715266014
+        },
+        "y_per_run": {
+          "A_optical_only_s0": 0.13538230488363515,
+          "A_optical_only_s1": 0.08379890389825712
+        },
+        "median": -0.00020882365530683344,
+        "ci_low": -0.05798337448371729,
+        "ci_high": 0.059703768677657094,
+        "frac_positive": 0.496,
+        "p_boot": 0.992,
+        "n_boot": 1000,
+        "seed": 0,
+        "events": [
+          "bata-explosion",
+          "marshall-wildfire",
+          "noto-earthquake"
+        ],
+        "n_clusters": 263,
+        "per_event_diff": {
+          "bata-explosion": -0.020189239941909878,
+          "marshall-wildfire": 0.03341051311898602,
+          "noto-earthquake": 0.005000404614004278
+        }
+      }
+    }
+  },
+  "computed_at": "2026-12-01T23:32:38+00:00"
+}
