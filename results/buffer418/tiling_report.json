@@ -1,0 +1,102 @@
+{
+  "status": "COMPLETED",
+  "stop_reason": null,
+  "codec": "png",
+  "codec_fallback": null,
+  "estimates": [
+    {
+      "codec": "png",
+      "estimate_gb": 0.944854340031743,
+      "after_pairs": 100
+    }
+  ],
+  "pairs_total": 418,
+  "pairs_done": 418,
+  "pairs_no_tiles": 0,
+  "pairs_excluded": 0,
+  "excluded_reasons": {},
+  "grid_mismatch_frac": 0.0,
+  "tiles_per_split": {
+    "train": 0,
+    "val_iid": 0,
+    "test_iid": 0,
+    "ood_test": 0,
+    "discard": 1672
+  },
+  "tiles_restricted": 0,
+  "tiles_per_event": {
+    "beirut-explosion": {
+      "discard": 152
+    },
+    "congo-volcano": {
+      "discard": 76
+    },
+    "haiti-earthquake": {
+      "discard": 60
+    },
+    "la_palma-volcano": {
+      "discard": 496
+    },
+    "libya-flood": {
+      "discard": 92
+    },
+    "morocco-earthquake": {
+      "discard": 288
+    },
+    "turkey-earthquake": {
+      "discard": 508
+    }
+  },
+  "max_corner_shift_px": {
+    "threshold": 0.1,
+    "per_event": {
+      "beirut-explosion": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "congo-volcano": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "haiti-earthquake": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "la_palma-volcano": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "libya-flood": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "morocco-earthquake": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      },
+      "turkey-earthquake": {
+        "grid_shift_pre_px": 0.0,
+        "grid_shift_post_px": 0.0
+      }
+    }
+  },
+  "size_gb": 0.9703181684017181,
+  "seconds_this_run": 468.0,
+  "new_pairs_this_run": 418,
+  "traffic": {
+    "pre": {
+      "bytes": 3777828310,
+      "requests": 452
+    },
+    "post": {
+      "bytes": 2411182881,
+      "requests": 289
+    }
+  },
+  "post_buffer": {
+    "hits": 387,
+    "direct_reads": 31
+  },
+  "splits_sha256": "b6ffd83e82b7eb7ecb737b1869a14a6b9b9b622af07f068da0d43de610b5fd70",
+  "stats_file": "stats.json"
+}

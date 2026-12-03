@@ -1,0 +1,118 @@
+{
+ "main_stats_json": {
+  "optical": {
+   "mean": [
+    93.93712957763664,
+    88.71497422409054,
+    80.43984442329409
+   ],
+   "std": [
+    67.9843220961249,
+    58.78563929561258,
+    54.493097961714795
+   ],
+   "n_pixels": 524288000
+  },
+  "sar": {
+   "mean": [
+    56.466470436096245
+   ],
+   "std": [
+    43.17387159539169
+   ],
+   "n_pixels": 524288000
+  }
+ },
+ "supplement_sample": {
+  "n_tiles": 400,
+  "optical": {
+   "mean": [
+    85.20195734024044,
+    81.65749588012689,
+    72.58623730659482
+   ],
+   "std": [
+    66.41026002795476,
+    57.092391781261504,
+    52.406197613597776
+   ],
+   "n_pixels": 104857600
+  },
+  "sar": {
+   "mean": [
+    58.15799644470209
+   ],
+   "std": [
+    45.75235517752467
+   ],
+   "n_pixels": 104857600
+  }
+ },
+ "main_same_events_sample": {
+  "n_tiles": 400,
+  "optical": {
+   "mean": [
+    91.28787531852717,
+    85.81410375595094,
+    76.92457869529727
+   ],
+   "std": [
+    69.36017400671427,
+    59.50046753455921,
+    54.57914507977862
+   ],
+   "n_pixels": 104857600
+  },
+  "sar": {
+   "mean": [
+    56.86422019004822
+   ],
+   "std": [
+    44.97908206137955
+   ],
+   "n_pixels": 104857600
+  }
+ },
+ "class_px_share": {
+  "supplement": {
+   "px_0": 0.85283,
+   "px_1": 0.13216,
+   "px_2": 0.01016,
+   "px_3": 0.00485
+  },
+  "main_same_events": {
+   "px_0": 0.84177,
+   "px_1": 0.14028,
+   "px_2": 0.00662,
+   "px_3": 0.01133
+  }
+ },
+ "opt_mode": {
+  "identity": 1672
+ },
+ "sar_mode": {
+  "identity": 1672
+ },
+ "codec": {
+  "png": 1672
+ },
+ "main_opt_mode": {
+  "identity": 10596
+ },
+ "main_sar_mode": {
+  "identity": 10596
+ },
+ "tiles_per_event": {
+  "beirut-explosion": 152,
+  "congo-volcano": 76,
+  "haiti-earthquake": 60,
+  "la_palma-volcano": 496,
+  "libya-flood": 92,
+  "morocco-earthquake": 288,
+  "turkey-earthquake": 508
+ },
+ "n_raw_with_tiles": 418,
+ "flag_low_contrast_share": 0.03708133971291866,
+ "main_flag_low_contrast_share": 0.04171385428463571,
+ "max_grid_shift_px": 0.0
+}

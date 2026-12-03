@@ -1,0 +1,192 @@
+{
+  "per_split": {
+    "train": {
+      "listed": 2918,
+      "listed_in_tiled_events": 2332,
+      "present": 2051,
+      "coverage": 0.8795025728987993,
+      "events_not_tiled": [
+        "mexico-hurricane",
+        "myanmar-hurricane",
+        "ukraine-conflict"
+      ],
+      "listed_in_events_not_tiled": 586,
+      "n_tiles": 8204,
+      "per_event": {
+        "bata-explosion": {
+          "listed": 70,
+          "present": 70
+        },
+        "beirut-explosion": {
+          "listed": 89,
+          "present": 64
+        },
+        "congo-volcano": {
+          "listed": 81,
+          "present": 70
+        },
+        "haiti-earthquake": {
+          "listed": 48,
+          "present": 37
+        },
+        "hawaii-wildfire": {
+          "listed": 42,
+          "present": 42
+        },
+        "la_palma-volcano": {
+          "listed": 647,
+          "present": 565
+        },
+        "libya-flood": {
+          "listed": 83,
+          "present": 70
+        },
+        "marshall-wildfire": {
+          "listed": 51,
+          "present": 51
+        },
+        "morocco-earthquake": {
+          "listed": 392,
+          "present": 339
+        },
+        "noto-earthquake": {
+          "listed": 52,
+          "present": 52
+        },
+        "turkey-earthquake": {
+          "listed": 777,
+          "present": 691
+        }
+      }
+    },
+    "val_iid": {
+      "listed": 450,
+      "listed_in_tiled_events": 366,
+      "present": 322,
+      "coverage": 0.8797814207650273,
+      "events_not_tiled": [
+        "mexico-hurricane",
+        "myanmar-hurricane",
+        "ukraine-conflict"
+      ],
+      "listed_in_events_not_tiled": 84,
+      "n_tiles": 1288,
+      "per_event": {
+        "bata-explosion": {
+          "listed": 14,
+          "present": 14
+        },
+        "beirut-explosion": {
+          "listed": 17,
+          "present": 12
+        },
+        "congo-volcano": {
+          "listed": 15,
+          "present": 13
+        },
+        "haiti-earthquake": {
+          "listed": 10,
+          "present": 7
+        },
+        "hawaii-wildfire": {
+          "listed": 9,
+          "present": 9
+        },
+        "la_palma-volcano": {
+          "listed": 97,
+          "present": 86
+        },
+        "libya-flood": {
+          "listed": 15,
+          "present": 13
+        },
+        "marshall-wildfire": {
+          "listed": 8,
+          "present": 8
+        },
+        "morocco-earthquake": {
+          "listed": 59,
+          "present": 55
+        },
+        "noto-earthquake": {
+          "listed": 9,
+          "present": 9
+        },
+        "turkey-earthquake": {
+          "listed": 113,
+          "present": 96
+        }
+      }
+    },
+    "test_iid": {
+      "listed": 878,
+      "listed_in_tiled_events": 697,
+      "present": 604,
+      "coverage": 0.866571018651363,
+      "events_not_tiled": [
+        "mexico-hurricane",
+        "myanmar-hurricane",
+        "ukraine-conflict"
+      ],
+      "listed_in_events_not_tiled": 181,
+      "n_tiles": 2416,
+      "per_event": {
+        "bata-explosion": {
+          "listed": 23,
+          "present": 23
+        },
+        "beirut-explosion": {
+          "listed": 27,
+          "present": 19
+        },
+        "congo-volcano": {
+          "listed": 27,
+          "present": 21
+        },
+        "haiti-earthquake": {
+          "listed": 15,
+          "present": 14
+        },
+        "hawaii-wildfire": {
+          "listed": 14,
+          "present": 14
+        },
+        "la_palma-volcano": {
+          "listed": 189,
+          "present": 158
+        },
+        "libya-flood": {
+          "listed": 26,
+          "present": 18
+        },
+        "marshall-wildfire": {
+          "listed": 18,
+          "present": 18
+        },
+        "morocco-earthquake": {
+          "listed": 116,
+          "present": 101
+        },
+        "noto-earthquake": {
+          "listed": 18,
+          "present": 18
+        },
+        "turkey-earthquake": {
+          "listed": 224,
+          "present": 200
+        }
+      }
+    }
+  },
+  "min_coverage": 0.0,
+  "restricted_events_not_tiled": [
+    "mexico-hurricane",
+    "myanmar-hurricane",
+    "ukraine-conflict"
+  ],
+  "low_coverage": [],
+  "n_tiles_discard": 0,
+  "moved_from_ood_test_to_official": 1052,
+  "source_manifest": "/kaggle/input/datasets/johnberret/bright-tiles-512-v1/tiles/manifest_tiles.parquet",
+  "manifest": "/kaggle/working/cov/manifest_tiles_official.parquet"
+}

@@ -1,0 +1,8 @@
+event,reason,n_listed,n_missing,share
+turkey-earthquake,in_raw_inventory_no_tiles,1114,127,0.11400359066427289
+la_palma-volcano,in_raw_inventory_no_tiles,933,124,0.13290460878885316
+morocco-earthquake,in_raw_inventory_no_tiles,567,72,0.12698412698412698
+beirut-explosion,in_raw_inventory_no_tiles,133,38,0.2857142857142857
+libya-flood,in_raw_inventory_no_tiles,124,23,0.18548387096774194
+congo-volcano,in_raw_inventory_no_tiles,123,19,0.15447154471544716
+haiti-earthquake,in_raw_inventory_no_tiles,73,15,0.2054794520547945

@@ -1,0 +1,28 @@
+{
+  "out": "/kaggle/working/tiles_official",
+  "n_tiles": 13580,
+  "sources": [
+    {
+      "root": "/kaggle/input/datasets/johnberret/bright-tiles-512-v1/tiles",
+      "manifest_sha256": "e305b7a71a141920edb283bf2145aba4dc958d24d4e4379f5d2c6e1dbc66244e",
+      "n_tiles": 11908,
+      "n_raw": 2977,
+      "tiles_per_split": {
+        "ood_test": 1052,
+        "test_iid": 2248,
+        "train": 6696,
+        "val_iid": 1912
+      }
+    },
+    {
+      "root": "/kaggle/input/bright-tiles-512-v1-buffer418/tiles_buffer418",
+      "manifest_sha256": "b2ce42914bae45b3f39e9e34ddec9560c6ba37a956ffd79a5924bed5181152db",
+      "n_tiles": 1672,
+      "n_raw": 418,
+      "tiles_per_split": {
+        "discard": 1672
+      }
+    }
+  ],
+  "manifest_sha256": "88b47d474874ca32f89533841a72c7a196d2e4f0561eb113f3abbf01e356bb35"
+}

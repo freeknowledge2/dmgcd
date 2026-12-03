@@ -11,3 +11,24 @@ reports/*
 !reports/kernel_gate.json
 third_party/
 work/
+# weights, rasters, tiles, run outputs (never committed)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.tif
+*.tiff
+*.zip
+manifest_tiles*.parquet
+per_tile*.parquet
+tiles/
+tiles_*/
+outputs/
+_kaggle_stage/
+# Kaggle credentials and generated notebooks
+.kaggle/
+kaggle.json
+access_token
+*.ipynb
+.ipynb_checkpoints/
