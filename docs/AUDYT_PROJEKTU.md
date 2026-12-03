@@ -5,7 +5,7 @@ Data: 2026-12-01. Audyt tylko do odczytu, bez zmian w kodzie, bez uruchomień GP
 **Zakres przejrzanego materiału**
 - Plan `PLAN_DMGCD_KAGGLE_v2_2.md` (108 KB) i prompty `prompts/etap_0..6.md`.
 - Przekazania `NEXT_AI_po_etapie_2..5.md`.
-- Repo `C:\dev\dmgcd`: 20 commitów, ~23,8 tys. linii Pythona w `src/`, `tests/` i `tools/`; configi i `AGENTS.md`.
+- Repo `C:\dev\dmgcd`: 20 commitów, ~23,8 tys. linii Pythona w `src/`, `tests/` i `tools/`; konfiguracje i `AGENTS.md`.
 - Raporty: `reports/stage4_final_report.md`, `stage4_s1_iid_drop.md`, `stage5_report.md`.
 - Log Etapu 6 (`C:\dev\_kaggle_stage\s6_live.txt`) z **wynikami ablacji SAR**. Run zakończył się o 16:55, wszystkie kody 0, 0,35 h GPU.
 - Opublikowane wyniki benchmarku BRIGHT (arXiv 2501.06019, ESSD 17/6217/2025).
@@ -18,7 +18,7 @@ Data: 2026-12-01. Audyt tylko do odczytu, bez zmian w kodzie, bez uruchomień GP
 
 ---
 
-## A. Executive summary
+## A. Streszczenie
 
 **Inżynieria jest solidna, ale model nie realizuje celu, a ewaluacja nie pozwala tego rzetelnie zmierzyć.**
 
@@ -39,7 +39,7 @@ Data: 2026-12-01. Audyt tylko do odczytu, bez zmian w kodzie, bez uruchomień GP
 
 **Ewaluacja jest strukturalnie wadliwa dla klas uszkodzeń**
 - 96% pikseli „uszkodzony” w test_iid pochodzi z jednego zdarzenia (turkey) [P].
-- Val, na którym wybierany jest checkpoint, w ~49% zależy od 36 kafli libya-flood [P].
+- Zbiór walidacyjny, na którym wybiera się checkpoint, w ~49% zależy od 36 kafli libya-flood [P].
 - OOD to tylko 3 zdarzenia [P].
 - Wszystkie dotychczasowe decyzje modelowe (A vs B, augmentacja przesunięć) mają przez to niską moc statystyczną [WP].
 
@@ -100,7 +100,7 @@ Plan zawiera ~108 KB specyfikacji inżynieryjnej i ani jednego progu typu „F1_
 - „Split przestrzenny z buforem daje uczciwą ocenę IID”: założenie **poprawne co do intencji**, ale realizacja przydziela grupy zachłannie po liczbie komponentów, a nie po klasach uszkodzeń (`splits.py:196–233`) [P]. W efekcie piksele „uszkodzony” w val i test pochodzą z 1–2 zdarzeń [P].
 
 **3. Metodologia oceny.**
-- Metryka xView2-like: `score = 0,3·F1_loc + 0,7·F1_dmg`, gdzie F1_dmg to średnia harmoniczna 3 klas [P, `metrics.py:9–11`]. Ta konstrukcja sprawia, że jedna rzadka klasa (2,3% pikseli budynków w test) wyznacza cały wynik.
+- Metryka xView2-like: `score = 0,3·F1_loc + 0,7·F1_dmg`, gdzie F1_dmg to średnia harmoniczna 3 klas [P, `metrics.py:9–11`]. Przy takiej konstrukcji jedna rzadka klasa (2,3% pikseli budynków w teście) wyznacza cały wynik.
 - Przy takim składzie splitów score mierzy głównie „F1 klasy uszkodzony na turkey-earthquake” [P, `stage4_s1_iid_drop.md`].
 - Wybór checkpointu na val_iid jest zaszumiony: ranking seedów na val nie przewiduje testu, a last.pt jest równy lub lepszy od best.pt [P].
 
@@ -110,7 +110,7 @@ Plan zawiera ~108 KB specyfikacji inżynieryjnej i ani jednego progu typu „F1_
 
 **5. Logika inżynieryjna.** Bardzo dobra:
 - atomowe zapisy, kody wyjścia, resume, provenance;
-- testy (według raportów 376 passed, przeze mnie niezweryfikowane, zob. sekcja 9);
+- testy (według raportów 376 passed, przeze mnie niezweryfikowane, zob. „Ograniczenia tego audytu”);
 - spójność eval ↔ infer.
 
 **6. Złożoność.** Złożoność infrastruktury (licencje z torami, bramka kerneli, orkiestracja macierzy, kodeki, 23,8 tys. linii) jest **nieproporcjonalna** do wyniku naukowego i do faktu, że tor komercyjny jest martwy [WP].
@@ -167,7 +167,7 @@ Interpretacja:
 - Literatura dla zero-shot (leave-one-event-out) podaje średnie mIoU < 0,40 dla wszystkich metod, więc słabe OOD jest zgodne ze stanem wiedzy [P]. Nie wiadomo jednak, czy na IID model jest „na poziomie literatury”.
 - **Tego nie da się rozstrzygnąć bez jednego eksperymentu kalibracyjnego** (H, krok G2).
 
-**D6. Najsilniejsza znana architektura została porzucona z powodów środowiskowych.** [P] ChangeMamba, najlepsza w BRIGHT, odpadła na `compile_timeout`. B zastąpił własny CrossAttn-UNet bez osobnego strojenia: ten sam LR, batch 8 i harmonogram, co w A. Porównanie A vs B nie odpowiada więc na pytanie, czy lepsza architektura pomaga.
+**D6. Najsilniejsza znana architektura została porzucona z powodów środowiskowych.** [P] ChangeMamba, najlepsza w BRIGHT, odpadła na `compile_timeout`. Jako B zastąpił ją własny CrossAttn-UNet bez osobnego strojenia: ten sam LR, batch 8 i harmonogram co w A. Porównanie A vs B nie odpowiada więc na pytanie, czy lepsza architektura pomaga.
 
 **D7. Nadmierna złożoność względem celu.** [WP]
 - Rozbudowany system torów licencyjnych, bramka commercial, orkiestracja kilkusesyjna, ~24 tys. linii.
@@ -180,7 +180,7 @@ Interpretacja:
 - Post BRIGHT to uint8, więc `normalize_sar` przepuszcza go bez zmian (`preprocess.py`, tryb identity). Skala tych 8 bitów (liniowa czy logarytmiczna) nie jest udokumentowana [N].
 - Augmentacja traktuje te wartości jako amplitudę w [0, 1]: speckle `sqrt(A²·Gamma)` i „wzmocnienie dB” przez mnożenie (`augmentations.py:438–444, 605–620`). Model card przyznaje, że są nakładane na wartości po rozciągnięciu w dB.
 - Jeśli dane są w skali logarytmicznej, speckle multiplikatywny i mnożenie jako „gain” są fizycznie błędne (w dB gain jest addytywny).
-- Wspólne flipy i rot90 dla SAR zmieniają geometrię obserwacji (kierunek patrzenia, layover, cień). Akceptowalne jako regularizacja, ale niespójne z odrzuceniem TTA właśnie z tego powodu.
+- Wspólne flipy i rot90 dla SAR zmieniają geometrię obserwacji (kierunek patrzenia, layover, cień). Jest to dopuszczalne jako regularyzacja, ale niespójne z odrzuceniem TTA właśnie z tego powodu.
 - Wpływ jest prawdopodobnie umiarkowany, bo modele są niewrażliwe na zakłócenia SAR. Te błędy mogą jednak *przyczyniać się* do tej niewrażliwości [H].
 
 **D9. Wybór checkpointu na val_iid jest nieprzydatny.** [P] best.pt jest gorszy albo równy last.pt na teście i OOD, przy większym SD (OOD: 0,039 vs 0,010).
@@ -256,7 +256,7 @@ Każdy krok kończy się jedną decyzją. Bez nowych funkcji infrastruktury do c
   - F1 klasy „zniszczony” i F1 binarne „uszkodzony lub zniszczony” vs „nienaruszony” na pikselach budynków;
   - liczone per zdarzenie i uśredniane makro po zdarzeniach;
   - z CI z bootstrapu po scenach.
-  - Klasę „uszkodzony” raportować, ale nie używać do decyzji: jej GT w test to praktycznie jedno zdarzenie.
+  - Klasę „uszkodzony” raportować, ale nie używać do decyzji: jej GT w teście pochodzi praktycznie z jednego zdarzenia.
 - **Wybór checkpointu:** last.pt, bez selekcji na val. Wymaga to tylko zmiany raportowania.
 - **Kryterium G0:** dokument celu i metryki zamrożony przed kolejnymi runami.
 
@@ -277,7 +277,7 @@ Każdy krok kończy się jedną decyzją. Bez nowych funkcji infrastruktury do c
 **G3. Jedna, wcześniej zarejestrowana próba poprawy (≤ 10 h GPU, n=3)**
 - Jedna zmiana z uzasadnieniem, np.:
   - poprawione fizycznie augmentacje SAR (addytywny gain w dB, speckle w domenie liniowej);
-  - albo dedykowany enkoder SAR lub wymuszenie użycia SAR (dropout modalności optycznej);
+  - albo osobny enkoder SAR lub wymuszenie użycia SAR (dropout modalności optycznej);
   - albo ChangeMamba z oficjalnego kodu bez własnej kompilacji kerneli.
 - **Próg ustalony z góry:**
   - makro-F1 binarne uszkodzeń na OOD ≥ obecne + 0,05;
@@ -346,7 +346,7 @@ Zakończ inwestowanie zasobów w ten projekt, jeśli zajdzie **którekolwiek** z
 
 ## Premortem (załóżmy, że projekt się nie udał; najbardziej prawdopodobne przyczyny)
 
-1. Klasa „uszkodzony” okazała się nieuczalna z SAR VHR uint8 przy ~5% pikseli budynków i dwóch zdarzeniach z jej istotnym udziałem. Model nauczył się kontekstu optyki pre, a nie zmian.
+1. Klasa „uszkodzony” okazała się niemożliwa do nauczenia z SAR VHR uint8 przy ~5% pikseli budynków i dwóch zdarzeniach z jej istotnym udziałem. Model nauczył się kontekstu optyki pre, a nie zmian.
 2. Ewaluacja na 1–2 zdarzeniach zamieniła każdą decyzję w rzut monetą. Iteracje „poprawiały” szum.
 3. Infrastruktura pochłonęła czas i uwagę, a najważniejsze pytanie (czy SAR pomaga) zadano dopiero w Etapie 6.
 4. Budżet 30 h GPU tygodniowo przy ~13 h na macierz ograniczył liczbę rzetelnych eksperymentów do kilku na miesiąc.
