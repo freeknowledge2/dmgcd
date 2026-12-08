@@ -1,0 +1,67 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 freeknowledge2 (https://github.com/freeknowledge2).
+All rights reserved.
+
+This repository, including its source code, configuration files, notebooks and
+notebook generators, tests, documentation, reports, figures and result files
+(together, the "Software"), is the exclusive property of the copyright holder
+named above (the "Owner").
+
+1. No licence granted
+   Except as expressly stated in Section 2, no licence or other right, express
+   or implied, by estoppel or otherwise, is granted to any person under any
+   copyright, patent, trade secret or other intellectual property right of the
+   Owner. Publication of the Software does not place it in the public domain
+   and does not make it open source.
+
+2. Permitted viewing
+   You may view the Software, and use the functionality of the hosting
+   platform (for example GitHub) only to the extent that the platform's terms
+   of service require the Owner to permit it. No other use is permitted.
+
+3. Restrictions
+   Without the Owner's prior written permission you may not, in whole or in
+   part:
+   a) copy, reproduce, modify, translate, adapt or create derivative works of
+      the Software;
+   b) distribute, publish, sublicense, sell, rent, lease, lend or otherwise
+      make the Software available to any third party;
+   c) use the Software, or any model, weights, output or result produced with
+      it, for any commercial purpose, including offering it as a product or a
+      hosted service, or using it in the course of a business;
+   d) use the Software or its contents to train, fine-tune or evaluate any
+      machine learning model;
+   e) remove, alter or obscure any copyright, licence or proprietary notice.
+
+4. Third-party materials
+   Third-party datasets, model weights and libraries referenced by the Software
+   are not owned by the Owner and remain subject to their own licences (see
+   LICENSES.md). Nothing in this licence grants any right in such materials,
+   and nothing in this licence restricts any right that their own licences
+   grant.
+
+5. Contributions
+   Any contribution submitted to this repository is accepted only on the
+   condition that the contributor assigns to the Owner, or grants the Owner an
+   exclusive, perpetual, irrevocable, worldwide, royalty-free licence to, all
+   rights in that contribution, unless agreed otherwise in writing.
+
+6. Termination
+   Any use of the Software in breach of this licence is unauthorised and
+   automatically terminates any permission granted under Section 2.
+
+7. Disclaimer of warranty and limitation of liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+   OWNER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+   WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+8. Permissions
+   Requests for permission to use the Software beyond Section 2 must be sent to
+   the Owner through https://github.com/freeknowledge2. Any permission is valid
+   only if granted in writing.
+
+SPDX-License-Identifier: LicenseRef-Proprietary

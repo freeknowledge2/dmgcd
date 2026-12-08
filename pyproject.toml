@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,6 +8,9 @@ dynamic = ["version"]
 description = "Building damage change detection (optical pre-event -> SAR post-event) on Kaggle 2xT4."
 readme = "AGENTS.md"
 requires-python = ">=3.10"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE", "NOTICE"]
+classifiers = ["Private :: Do Not Upload"]
 # torch is intentionally NOT listed: Kaggle ships its own CUDA build, locally install the CPU wheel by hand.
 dependencies = [
     "numpy",
