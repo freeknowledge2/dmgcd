@@ -194,6 +194,13 @@ runs. No imagery, tiles or weights are stored in this repository.
 - `results/` — light result files (JSON/CSV/MD) of G0–G2; `docs/` — report, audit, figures.
 - `AGENTS.md` / `CLAUDE.md` — working instructions for coding agents (kept as used during the project).
 
+## Licence and copyright
+
+Copyright © 2026 freeknowledge2. **All rights reserved.** This is proprietary software, not open source: no
+permission is granted to copy, modify, distribute or use it commercially without the owner's prior written consent.
+See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Third-party data, weights and code keep their own licences
+(see [`LICENSES.md`](LICENSES.md) above).
+
 ## Podsumowanie (PL)
 
 Projekt sprawdzał, czy obraz SAR wykonany po katastrofie pomaga w ocenie uszkodzeń budynków, gdy model dostaje

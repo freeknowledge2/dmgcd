@@ -1,0 +1,21 @@
+dmgcd
+Copyright (c) 2026 freeknowledge2 (https://github.com/freeknowledge2).
+All rights reserved.
+
+This software is proprietary. It is NOT open source. No permission is granted
+to copy, modify, distribute, sublicense or use it commercially without the
+prior written permission of the copyright holder. See LICENSE for the full
+terms.
+
+Third-party materials referenced by this project keep their own licences:
+- BRIGHT dataset (optical imagery and labels mostly CC-BY-NC-4.0, SAR CC-BY-4.0);
+- pretrained encoder weights from timm (per-model licences);
+- other datasets and code listed in LICENSES.md.
+LICENSES.md is generated from configs/data_registry.yaml and lists the licence
+of every data, weight and code source used by the pipeline.
+
+---
+
+Oprogramowanie własnościowe. Wszelkie prawa zastrzeżone. Kopiowanie,
+modyfikowanie, rozpowszechnianie i wykorzystanie komercyjne wymagają
+uprzedniej pisemnej zgody właściciela praw autorskich. Pełne warunki: LICENSE.
