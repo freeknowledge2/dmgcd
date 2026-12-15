@@ -2,7 +2,7 @@
 
 > **To nie jest porada prawna; wagi trenowane na danych NC traktujemy jako NC.**
 
-Wygenerowane przez `python -m dmgcd.licenses render` z `configs/data_registry.yaml` (sha256 `5cf0c56518dc5c81…`).
+Wygenerowane przez `python -m dmgcd.licenses render` z `configs/data_registry.yaml` (sha256 `831d52e20a13882d…`).
 Nie edytuj ręcznie — zmień rejestr i wygeneruj ponownie.
 
 ## Datasety
@@ -41,8 +41,10 @@ Nie edytuj ręcznie — zmień rejestr i wygeneruj ponownie.
 |---|---|---|---|---|---|---|
 | `timm_imagenet_weights` | PER-MODEL (timm pretrained_cfg.license) | unknown | true | — | ImageNet-1k: warunki ImageNet niejasne dla użycia komercyjnego wag | [1](https://huggingface.co/timm) (DO WERYFIKACJI) |
 | `changemamba_vmamba_weights` | UNKNOWN | unknown | true | — | licencja wag VMamba/ChangeMamba do potwierdzenia przez człowieka; license_ids z LICENSE repo kodu | — |
+| `bright_official_weights` | UNKNOWN (Zenodo 15349462; id licencji zapisuje bright_reference fetch w weights_source.json) | false | restricted | — | opublikowane wagi modeli bazowych BRIGHT (standard ML, 14 zdarzeń, w tym restricted); tylko ewaluacja E1 (protokół 1.1), wymaga allow_restricted_eval; licencję wag potwierdza człowiek | [1](https://github.com/ChenHongruixuan/BRIGHT/blob/master/README.md) |
 
 - `timm_imagenet_weights` / timm `resnet34`: pretrained_cfg.license = apache-2.0
+- `timm_imagenet_weights` / timm `convnext_tiny`: pretrained_cfg.license = apache-2.0
 
 ## Kod
 
@@ -59,7 +61,7 @@ Nie edytuj ręcznie — zmień rejestr i wygeneruj ponownie.
 ## Tor research
 
 - dozwolone: `bright`, `bright:bata-explosion`, `bright:beirut-explosion`, `bright:congo-volcano`, `bright:haiti-earthquake`, `bright:libya-flood`, `bright:marshall-wildfire`, `bright:morocco-earthquake`, `bright:noto-earthquake`, `bright:turkey-earthquake`, `bright:hawaii-wildfire`, `bright:la_palma-volcano`, `urbansarfloods`, `kurosiwo`, `xbd`, `levircd`, `spacenet8`, `timm_imagenet_weights`, `changemamba_vmamba_weights`, `bright_benchmark_code`, `changemamba_code`
-- restricted (tylko z `allow_restricted_training` / `allow_restricted_eval`, nigdy w paczce): `bright:ukraine-conflict`, `bright:mexico-hurricane`, `bright:myanmar-hurricane`
+- restricted (tylko z `allow_restricted_training` / `allow_restricted_eval`, nigdy w paczce): `bright:ukraine-conflict`, `bright:mexico-hurricane`, `bright:myanmar-hurricane`, `bright_official_weights`
 - zabronione: —
 
 ## Tor commercial

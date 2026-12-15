@@ -291,6 +291,20 @@ entries:
     parents: []
     notes: "licencja wag VMamba/ChangeMamba do potwierdzenia przez człowieka; license_ids z LICENSE repo kodu"
 
+  - id: bright_official_weights
+    kind: weights
+    license_ids: ["UNKNOWN (Zenodo 15349462; id licencji zapisuje bright_reference fetch w weights_source.json)"]
+    commercial_ok: false
+    research_ok: restricted
+    commercial_candidate: false
+    evidence:
+      - url: https://github.com/ChenHongruixuan/BRIGHT/blob/master/README.md
+        quote: "You can also download our provided checkpoints from Zenodo"
+        retrieved: 2026-12-15
+        sha256_local: null
+    parents: [bright, bright:mexico-hurricane, bright:myanmar-hurricane, bright:ukraine-conflict]
+    notes: "opublikowane wagi modeli bazowych BRIGHT (standard ML, 14 zdarzeń, w tym restricted); tylko ewaluacja E1 (protokół 1.1), wymaga allow_restricted_eval; licencję wag potwierdza człowiek"
+
   # ---- code ----
   - id: bright_benchmark_code
     kind: code
