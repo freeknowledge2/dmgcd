@@ -4,6 +4,7 @@
 ``python -m dmgcd.gates g1 --sar <run>,<run> --optical <run>,<run> --out <dir>``
 ``python -m dmgcd.gates g2 --run <run> --round 0 --out <dir>``
 ``python -m dmgcd.gates g3 --candidate <run>,... --baseline <run>,... --out <dir>``
+``python -m dmgcd.gates e1 --reference <per_tile.parquet> [--ours <run>] --out <dir>``  (protocol 1.1)
 
 A ``<run>`` is either a training run directory with ``per_tile_counts.parquet`` / ``per_tile_counts_last.parquet``
 (:mod:`dmgcd.evaluate_run`, column ``split``) or a :mod:`dmgcd.eval` label directory with ``<split>/per_tile.parquet``
@@ -21,6 +22,11 @@ Decisions (thresholds in :data:`G1`, :data:`G2`, :data:`G3`; all on ``last.pt`` 
   round ≥ 1; otherwise BORDERLINE (round 0: the same single diagnostic round; round ≥ 1: PASS_WITH_CAVEAT).
 * **G3** (Δ = candidate − baseline A_r34 on ood_test, macro-event ``F1_any_damage``): PASS when Δ ≥ 0.05, the CI
   lower bound > 0 and the per-event Δ is > 0 on at least 2 OOD events; otherwise STOP_I4.
+* **E1** (protocol 1.1, diagnostic, does not revise G2): the published BRIGHT UNet evaluated on our official test tiles
+  (:mod:`dmgcd.bright_reference`). INVALID when its F1_loc < 0.80 (input format mismatch, not interpretable);
+  COMPOSITION when its pooled IoU_damaged U < 0.30 (the reference itself misses the G2 PASS threshold on the 11-event
+  test: the threshold is not attainable on this test set); PIPELINE_GAP when U ≥ 0.35 and, if ``--ours`` is given,
+  the paired cluster-bootstrap CI of Δ = U − IoU_damaged(ours) has a lower bound > 0; otherwise MIXED.
 
 Outputs (``--out``): ``decision.json`` / ``g0_baseline.json``, CSV tables and a Markdown report; ``report.json`` via
 ``@cli_entry``. Exit codes: 0 OK (any decision), 3 inconsistent per-tile data, 6 missing evaluation files, 1 other.
@@ -54,6 +60,7 @@ from dmgcd.research_metrics import (
     paired_macro_bootstrap,
     per_event_metrics,
     research_metrics,
+    research_metrics_batch,
     run_tiles,
     support_warnings,
 )
@@ -66,6 +73,11 @@ __all__ = [
     "G1Thresholds",
     "G2Thresholds",
     "G3Thresholds",
+    "E1",
+    "E1Thresholds",
+    "PROTOCOL_VERSION_E1",
+    "decide_e1",
+    "pooled_paired_bootstrap",
     "load_tiles",
     "decide_g1",
     "decide_g2",
@@ -77,6 +89,7 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "1.0 (2026-12-01)"
+PROTOCOL_VERSION_E1 = "1.1 (2026-12-15)"
 DEFAULT_SPLITS = ("test_iid", "ood_test")
 RUN_NAME = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)$")
 
@@ -111,9 +124,21 @@ class G3Thresholds:
     split: str = "ood_test"
 
 
+@dataclass(frozen=True)
+class E1Thresholds:
+    """E1 (protocol 1.1): published BRIGHT UNet on the 11-event official test split (diagnostic of the G2 threshold)."""
+
+    metric: str = "IoU_damaged"
+    composition_below: float = 0.30
+    pipeline_gap_from: float = 0.35
+    min_f1_loc_valid: float = 0.80
+    split: str = "test_iid"
+
+
 G1 = G1Thresholds()
 G2 = G2Thresholds()
 G3 = G3Thresholds()
+E1 = E1Thresholds()
 
 
 # ------------------------------------------------------------------------------------------ loading
@@ -236,6 +261,83 @@ def decide_g3(delta: dict[str, Any], thr: G3Thresholds = G3) -> dict[str, Any]:
                f"(low > 0: {ok_ci}), improved events {improved} (≥ {thr.min_events_improved}: {ok_events})"]
     decision = "PASS" if ok_delta and ok_ci and ok_events else "STOP_I4"
     return {"gate": "G3", "decision": decision, "reasons": reasons, "thresholds": asdict(thr), "protocol": PROTOCOL_VERSION}
+
+
+def pooled_paired_bootstrap(ref: pd.DataFrame, ours: pd.DataFrame, metric: str, *, n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
+    """Paired cluster bootstrap of a **pooled** metric, Δ = metric(ref) − metric(ours), on the same tiles.
+
+    Scenes (``raw_id``) are resampled with replacement within each event (as in the protocol's macro bootstrap);
+    each resample weights the per-scene confusion sums of both tables identically.
+
+    Returns:
+        ``{ref, ours, diff, ci_low, ci_high, frac_positive, n_scenes, n_boot, seed}``.
+
+    Raises:
+        DataIntegrityError: the two tables do not cover the same tiles, or a tile has a different event / raw_id.
+    """
+    cols = ["tile_id", "raw_id", "event"]
+    for name, df in (("reference", ref), ("ours", ours)):
+        missing = [c for c in (*cols, *COUNT_COLUMNS) if c not in df.columns]
+        if missing:
+            raise DataIntegrityError(f"{name} per-tile table lacks columns {missing[:5]}", context={"table": name, "missing": missing})
+    a = ref.set_index("tile_id").sort_index()
+    b = ours.set_index("tile_id").sort_index()
+    if not a.index.equals(b.index):
+        only_a, only_b = sorted(set(a.index) - set(b.index)), sorted(set(b.index) - set(a.index))
+        raise DataIntegrityError(f"reference and ours cover different tiles ({len(only_a)} only in reference, {len(only_b)} only in ours)",
+                                 context={"only_reference": only_a[:5], "only_ours": only_b[:5]})
+    if not (a["raw_id"].astype(str).equals(b["raw_id"].astype(str)) and a["event"].astype(str).equals(b["event"].astype(str))):
+        raise DataIntegrityError("reference and ours disagree on raw_id / event of the same tiles", context={})
+    sa = a.groupby("raw_id", sort=True)[COUNT_COLUMNS].sum()
+    sb = b.groupby("raw_id", sort=True)[COUNT_COLUMNS].sum()
+    ev = a.groupby("raw_id", sort=True)["event"].first()
+    ma, mb = sa.to_numpy(np.float64), sb.to_numpy(np.float64)
+    point_a = float(research_metrics(ma.sum(axis=0).reshape(4, 4))[metric])
+    point_b = float(research_metrics(mb.sum(axis=0).reshape(4, 4))[metric])
+    rng = np.random.default_rng(seed)
+    groups = [np.flatnonzero(ev.to_numpy() == e) for e in sorted(ev.unique())]
+    w = np.zeros((n_boot, len(ev)), dtype=np.float64)
+    for g in groups:
+        draws = rng.integers(0, g.size, size=(n_boot, g.size))
+        for i in range(n_boot):
+            w[i] += np.bincount(g[draws[i]], minlength=len(ev))
+    va = research_metrics_batch(w @ ma)[metric]
+    vb = research_metrics_batch(w @ mb)[metric]
+    d = va - vb
+    d = d[np.isfinite(d)]
+    lo, hi = (float(x) for x in np.percentile(d, [2.5, 97.5])) if d.size else (math.nan, math.nan)
+    return {"metric": metric, "ref": point_a, "ours": point_b, "diff": point_a - point_b, "ci_low": lo, "ci_high": hi,
+            "frac_positive": float((d > 0).mean()) if d.size else math.nan, "n_scenes": int(len(ev)), "n_boot": int(n_boot), "seed": int(seed)}
+
+
+def decide_e1(ref_metrics: dict[str, float], delta: dict[str, Any] | None = None, thr: E1Thresholds = E1) -> dict[str, Any]:
+    """E1 decision (protocol 1.1) from the pooled metrics of the published BRIGHT UNet on the official test tiles.
+
+    Args:
+        ref_metrics: :func:`research_metrics` of the reference (needs ``IoU_damaged`` and ``F1_loc``).
+        delta: optional :func:`pooled_paired_bootstrap` of reference − ours (``IoU_damaged``).
+
+    Returns:
+        ``{gate, decision, reasons, thresholds, protocol}``; decision INVALID, COMPOSITION, PIPELINE_GAP or MIXED.
+    """
+    u, f1_loc = float(ref_metrics[thr.metric]), float(ref_metrics["F1_loc"])
+    reasons = [f"reference {thr.metric} = {_fmt(u, 4)}, F1_loc = {_fmt(f1_loc, 4)}"]
+    if delta is not None:
+        reasons.append(f"Δ = reference − ours = {_fmt(delta['diff'], 4)}, 95% CI [{_fmt(delta['ci_low'], 4)}; {_fmt(delta['ci_high'], 4)}]")
+    if not (_finite(f1_loc) and f1_loc >= thr.min_f1_loc_valid):
+        decision = "INVALID"
+        reasons.append(f"INVALID: reference F1_loc < {thr.min_f1_loc_valid}: the input does not match what the weights expect; not interpretable")
+    elif u < thr.composition_below:
+        decision = "COMPOSITION"
+        reasons.append(f"COMPOSITION: the published model itself stays below {thr.composition_below} on this test set; the G2 threshold "
+                       "taken from the 14-event literature is not attainable on the 11-event test (G2 = STOP_I3 stays as recorded)")
+    elif u >= thr.pipeline_gap_from and (delta is None or (_finite(delta["ci_low"]) and delta["ci_low"] > 0)):
+        decision = "PIPELINE_GAP"
+        reasons.append(f"PIPELINE_GAP: the published model reaches ≥ {thr.pipeline_gap_from} on the same tiles; the gap is in the dmgcd pipeline")
+    else:
+        decision = "MIXED"
+        reasons.append("MIXED: both the test composition and the pipeline contribute; report both, no further rule")
+    return {"gate": "E1", "decision": decision, "reasons": reasons, "thresholds": asdict(thr), "protocol": PROTOCOL_VERSION_E1}
 
 
 # ------------------------------------------------------------------------------------------ G0
@@ -381,7 +483,10 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     g3 = sub.add_parser("g3", help="pre-registered improvement vs A_r34")
     g3.add_argument("--candidate", required=True)
     g3.add_argument("--baseline", required=True)
-    for s in (g0, g1, g2, g3):
+    e1 = sub.add_parser("e1", help="protocol 1.1: published BRIGHT UNet on the official test tiles (diagnostic of the G2 threshold)")
+    e1.add_argument("--reference", type=Path, required=True, help="per_tile.parquet of python -m dmgcd.bright_reference eval")
+    e1.add_argument("--ours", type=Path, default=None, help="optional dmgcd run on the same split (round 0 of G2), for the paired Δ")
+    for s in (g0, g1, g2, g3, e1):
         s.add_argument("--out", type=Path, required=True)
         s.add_argument("--log-level", default="INFO")
         if s is not g0:
@@ -445,6 +550,23 @@ def main(argv: list[str]) -> CliResult:
         md += ["", "| metric | value |", "|---|---|"] + [f"| {m} | {_fmt(metrics[m], 4)} |" for m in (*OFFICIAL_METRICS, "F1_loc")]
         _write_decision(out, dec, md)
         return CliResult(status=dec["decision"], details=dec, summary=[f"G2 decision: {dec['decision']}", *dec["reasons"]])
+    if args.gate == "e1":
+        ref = read_parquet(args.reference)
+        if "split" in ref.columns:
+            ref = ref[ref["split"] == E1.split].reset_index(drop=True)
+        if ref.empty:
+            raise DataIntegrityError(f"{args.reference}: no tiles of split {E1.split}", context={"path": str(args.reference)})
+        ref_metrics = research_metrics(ref)
+        delta = None
+        if args.ours is not None:
+            delta = pooled_paired_bootstrap(ref, load_tiles(args.ours, args.checkpoint, E1.split), E1.metric, n_boot=args.n_boot, seed=args.seed)
+        dec = decide_e1(ref_metrics, delta)
+        dec.update(reference=str(args.reference), ours=None if args.ours is None else str(args.ours), checkpoint=args.checkpoint,
+                   metrics_reference=ref_metrics, bootstrap=delta)
+        md = [f"# E1: opublikowany UNet BRIGHT na naszym teście ({E1.split})", "", f"**Decyzja: {dec['decision']}**", ""] + [f"- {r}" for r in dec["reasons"]]
+        md += ["", "| metric | reference |", "|---|---|"] + [f"| {m} | {_fmt(ref_metrics[m], 4)} |" for m in (*OFFICIAL_METRICS, "F1_loc")]
+        _write_decision(out, dec, md)
+        return CliResult(status=dec["decision"], details=dec, summary=[f"E1 decision: {dec['decision']}", *dec["reasons"]])
     deltas = _bootstraps(_paths(args.candidate), _paths(args.baseline), args.checkpoint, (G3.split,), (G3.metric,), args.n_boot, args.seed)
     dec = decide_g3(deltas[G3.split][G3.metric])
     dec.update(checkpoint=args.checkpoint, candidate=args.candidate.split(","), baseline=args.baseline.split(","), bootstrap=deltas)

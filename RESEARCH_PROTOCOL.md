@@ -1,4 +1,4 @@
-# Protokół badawczy dmgcd (wersja 1.0, 2026-12-01)
+# Protokół badawczy dmgcd (wersja 1.0, 2026-12-01; wersja 1.1, 2026-12-15: sekcja 4a, eksperyment E1)
 
 Ten dokument zamraża cel, metryki i reguły decyzji **przed** kolejnymi uruchomieniami GPU. Zmiana progu albo metryki po
 zobaczeniu wyniku jest niedozwolona. Wymaga nowej wersji protokołu z datą i uzasadnieniem, a wyniki uzyskane według
@@ -128,6 +128,33 @@ i best, z tabelą per zdarzenie dla test_iid i dla 3 zdarzeń OOD. Wynik jest tw
 - **Reguła PASS:** Δ makro `F1_any_damage` na ood_test (kandydat − A_r34, last.pt, n=3) ≥ 0,05, dolna granica
   95% CI > 0 **oraz** Δ > 0 na co najmniej 2 z 3 zdarzeń OOD. Inaczej **STOP_I4**.
 - Polecenie: `python -m dmgcd.gates g3`.
+
+## 4a. Wersja 1.1 (2026-12-15): eksperyment diagnostyczny E1
+
+**Powód.** G2 dało STOP_I3 (IoU_damaged 0,204 / 0,209 wobec progu 0,30). Diagnostyka CPU z 2026-12-15 pokazała, że
+metryki zgadzają się z oficjalnym `Evaluator` BRIGHT, a IoU intact i destroyed są na poziomie UNet z literatury. Próg
+0,30 wyprowadzono jednak z wyników na 14 zdarzeniach, a nasz test ma 11 (bez ukraine, mexico, myanmar). Klasa damaged
+stanowi 10,7% pikseli budynków w całym BRIGHT i tylko 5,0% w naszym teście. E1 sprawdza, czy próg był osiągalny na
+naszym zbiorze testowym. **Wynik G2 (STOP_I3) pozostaje zapisany bez zmian**; E1 go nie rewiduje i nie otwiera G3.
+
+- **Model referencyjny:** opublikowany UNet BRIGHT (standard ML) z Zenodo 15349462, architektura z oficjalnego kodu
+  (`dmgcd.models.bright_unet`, ładowanie `strict=True`), bez treningu i bez TTA, predykcja `argmax` z 4 klas.
+  Wejście jak w oficjalnym kodzie: optyka RGB i SAR powielony do 3 kanałów, średnia/odchylenie ImageNet w skali 0..255.
+- **Dane:** te same kafle 512 co runda 0 G2: `test_iid` oficjalnego splitu po relabelingu (11 zdarzeń R-core).
+- **Metryka:** U = IoU_damaged sumowane po pikselach całego testu (jak w G2). Pomocniczo Δ = U − IoU_damaged rundy 0 G2
+  (last.pt) z 95% CI ze sparowanego bootstrapu klastrowego po `raw_id` w obrębie zdarzeń (1000 prób, seed 0).
+- **Licencja:** wagi trenowano także na zdarzeniach restricted, więc ewaluacja wymaga `--allow-restricted-eval`
+  (rejestr: `bright_official_weights`, `research_ok: restricted`). Licencję wag z Zenodo zapisuje `weights_source.json`.
+- **Reguły (zarejestrowane przed uruchomieniem):**
+  - **INVALID:** F1_loc < 0,80 modelu referencyjnego. Format wejścia nie pasuje do wag; wyniku nie interpretujemy.
+  - **COMPOSITION:** IoU_damaged < 0,30. Opublikowany model sam nie osiąga progu G2 na naszym teście, więc próg nie był
+    osiągalny na 11 zdarzeniach. Raport rozbieżności podaje U i Δ.
+  - **PIPELINE_GAP:** IoU_damaged ≥ 0,35 i (gdy podano rundę 0 G2) dolna granica CI Δ > 0. Luka leży w potoku dmgcd.
+  - **MIXED:** pozostałe przypadki. Raportujemy obie składowe, bez dalszej reguły.
+- **Koszt:** ok. 0,5 h GPU (sama inferencja). Kolejne kroki (korekta logitu, przepis treningu BRIGHT) wymagają osobnej
+  wersji protokołu i decyzji właściciela projektu.
+- Polecenia: `python -m dmgcd.bright_reference fetch|eval`, decyzja `python -m dmgcd.gates e1`; notebook Kaggle:
+  `tools/kaggle/make_nb_e1.py`.
 
 ## 5. Kryteria STOP (z audytu, sekcja I)
 
