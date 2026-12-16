@@ -1,0 +1,22 @@
+{
+  "schema": "dmgcd.upstream_lock/1",
+  "repo": "https://github.com/ChenHongruixuan/BRIGHT",
+  "commit": "59269142f3a3550320513e362692732f46486985",
+  "commit_date": "2026-07-21T20:43:49+09:00",
+  "licence": "Apache-2.0 (LICENSE)",
+  "cloned_utc": "2026-12-16",
+  "files": {
+    "bda_benchmark/script/standard_ML/train_UNet.py": "08ea23872326bdfed32efd6d31d3d06c12e0822c4e2555d16a2a3922f3f3c92e",
+    "bda_benchmark/script/standard_ML/infer_UNet.py": "e13bbf4df4728ec94d321473572c5eefb70b64b8f33a1df09492700e98463413",
+    "bda_benchmark/dataset/make_data_loader.py": "86a6f11ca77a2d60f3784821d8f9c2c6472350c3e2460fc123c3d2240098a889",
+    "bda_benchmark/dataset/imutils.py": "1073ae3840b501ecd81f81f8416228d56da7d1184290f273c566fe0a1f4f2f2c",
+    "bda_benchmark/util_func/lovasz_loss.py": "59a9cf3d80e35349555cd3ca04dfb5820d15c8f2fccbe70d551f86bf7bf5644b",
+    "bda_benchmark/util_func/metrics.py": "3dda326b22a5b65f539aa259ac5c91ad4f1d1f00760d604335d01a00dd88ef8d",
+    "bda_benchmark/model/UNet.py": "f2d73c0e5047127de1f37d791279a18a20ff149c147bc7dbf69ccc4d4b8a46e9",
+    "bda_benchmark/sh_file/standard_ML_split/train_UNet.sh": "7da5463c87d87eae260296a998ad59361821080b4bba6bdd7694eff72bf1b4ad",
+    "bda_benchmark/dataset/splitname/standard_ML/train_set.txt": "353e8cc4e082737c62d958ca9d1c892e1cc1c08905ff274d2ad56b28e283369d",
+    "bda_benchmark/dataset/splitname/standard_ML/val_set.txt": "c3343785744187e5f4bd54d26eb26ead3bf40f83cfabb5b9b2e7842cbfac065d",
+    "bda_benchmark/dataset/splitname/standard_ML/test_set.txt": "a118fcad3c740b7631e6282ae516b485e16286e383b348898de2c0698f5dfb6a",
+    "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  }
+}

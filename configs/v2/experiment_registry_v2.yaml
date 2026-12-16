@@ -1,0 +1,23 @@
+# Experiment registry of DMGCD 2.0 (Phase 01 draft). status: proposed | approved | running | done | deferred | rejected.
+# Nothing here is approved for GPU (D7, D9). Comparison regime: A equal-compute, B equal-exposure, C best-achievable.
+schema: dmgcd.experiment_registry/2
+protocol: RESEARCH_PROTOCOL_2.0_DRAFT
+primary_metric: eF1_DD (event-macro, last.pt)
+experiments:
+  E1:          {status: prepared (other thread), regime: none, what: "R0 published BRIGHT UNet on official test tiles", gpu_h: "<=0.5-1 (see E1 report)", decides: "composition vs pipeline (protocol 1.1 §4a)"}
+  X00:         {status: proposed, regime: none, what: "microbenchmarks M1-M5 incl. 2xT4 quota accounting", script: tools/research_v2/microbench_t4.py}
+  X10_B0off:   {status: proposed, regime: B, what: "official BRIGHT UNet, minimal patches, reduced exposure 200k crops 640 (25% of 800k)", label: "B0-off-reduced, NOT a reproduction"}
+  X10f_B0off_full: {status: deferred, regime: B, what: "official recipe 800k crops", reason: "25-65 quota h alone (budget model)"}
+  X11_B0dual:  {status: proposed, regime: A, what: "1.x A_r34 pipeline at 75k/225k/450k samples (budget curve)"}
+  X14_optical_only: {status: proposed, regime: A, what: "B0-dual 225k with SAR replaced by a constant in training and eval"}
+  X15_logit_correction: {status: proposed, regime: none, what: "class-prior logit offsets fitted on dev-IID of fold A, CPU on saved logits", requires: "real predictions"}
+  X16_object_aggregation: {status: proposed, regime: none, what: "majority vote on GT footprints (metrics_v2.object_confusion), CPU", requires: "real predictions"}
+  CTRL_all_intact: {status: proposed, regime: none, what: "every GT-building pixel intact, background elsewhere (oracle loc) and all-background; CPU on masks"}
+  CTRL_context_prior: {status: proposed, regime: none, what: "damage = f(share of damaged neighbours) spatial prior; CPU on masks of fold A only"}
+  C1_r34:      {status: not approved (D1), regime: A}
+  C2_dinov3:   {status: not approved (D6, campaign 2 candidate)}
+  C3_damageformer: {status: not approved}
+  ChangeMamba: {status: deferred, reason: "1.x kernel gate FAIL (compile_timeout 2400 s); prebuilt wheel check pending, no GPU in Phase 01"}
+  H1:          {status: proposed, fold: B, seeds: "fixed n chosen by owner from power table (options A-D)"}
+  H2:          {status: proposed, fold: B}
+  H4:          {status: proposed, data: holdouts, condition: "holdout manifest frozen"}

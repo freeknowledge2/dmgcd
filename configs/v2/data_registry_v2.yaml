@@ -1,0 +1,47 @@
+# Licence and provenance register of DMGCD 2.0 (Phase 01 draft, owner decision D8: research / non-commercial track).
+# Per dataset x event x sensor x labels x checkpoint. Tags: VERIFIED / VERIFIED-2nd / UNKNOWN / HYPOTHESIS.
+# `allow_restricted_eval` / `allow_restricted_training` in configs are TECHNICAL gates, not legal permission (D8).
+# Sources: Phase 00 notes A2 (BRIGHT Table 2, HF card), Phase 01 notes R1 (/mnt/project-files/dmgcd2_phase01/notes/).
+schema: dmgcd.data_registry/2
+track: research
+revision_bright_hf: 46f202d9520cb0844a6ca4679d016d0d27a6d58c
+bright_licence_conflict: "HF card states cc-by-sa-4.0; per-component licences (Maxar optical CC BY-NC 4.0, SAR CC BY 4.0) are stricter for optical. Research use only (VERIFIED-2nd)."
+events:
+  # role: r_core (development, all historically exposed in 1.x) | ood_ext (never evaluated in DMGCD) | holdout_candidate
+  bata-explosion:     {role: r_core, hazard: explosion,  optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  beirut-explosion:   {role: r_core, hazard: explosion,  optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  congo-volcano:      {role: r_core, hazard: volcano,    optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  haiti-earthquake:   {role: r_core, hazard: earthquake, optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  hawaii-wildfire:    {role: r_core, hazard: wildfire,   optical: {src: NOAA, lic: UNKNOWN (US gov, likely public domain - HYPOTHESIS)}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: true}
+  la_palma-volcano:   {role: r_core, hazard: volcano,    optical: {src: IGN, lic: CC-BY-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: CC-BY-4.0}, exposed_1x: true}
+  libya-flood:        {role: r_core, hazard: flood,      optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  marshall-wildfire:  {role: r_core, hazard: wildfire,   optical: {src: NAIP, lic: public domain (PRIOR)}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: true}
+  morocco-earthquake: {role: r_core, hazard: earthquake, optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  noto-earthquake:    {role: r_core, hazard: earthquake, optical: {src: GSI, lic: UNKNOWN}, sar: {src: Umbra, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: true}
+  turkey-earthquake:  {role: r_core, hazard: earthquake, optical: {src: Maxar, lic: CC-BY-NC-4.0}, sar: {src: Capella+Umbra, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: follows optical}, exposed_1x: true}
+  ukraine-conflict:   {role: ood_ext, hazard: conflict,  optical: {src: Google Earth Pro screenshots, manual GCP registration in QGIS against Google Satellite (BRIGHT tutorial.md @59269142), lic: Google terms - not an open licence, dates: month in kmz file name only, not verifiable per pixel}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: false, notes: "BRIGHT official weights were trained on it; DINOv3 licence bars military/warfare uses"}
+  mexico-hurricane:   {role: ood_ext, hazard: hurricane, optical: {src: Google Earth Pro (as above), lic: Google terms}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: false}
+  myanmar-hurricane:  {role: ood_ext, hazard: hurricane, optical: {src: Google Earth Pro (as above), lic: Google terms}, sar: {src: Capella, lic: CC-BY-4.0}, labels: {src: BRIGHT, lic: UNKNOWN}, exposed_1x: false}
+holdout_candidates:
+  la_fires_2025:
+    labels: {src: CAL FIRE DINS (field inspection, perimeter + 100 m, 5 classes, points), lic: CC-BY (VERIFIED-2nd, data.gov)}
+    sar: {src: "Capella open data disaster collection, items 2025-01-12..19, location UNKNOWN; BRIGHT Challenge 2026 test tiles exist (labels hidden)", lic: CC-BY-4.0}
+    optical_pre: {src: "NAIP (HYPOTHESIS) or BRIGHT Challenge test tiles' pre image (source UNKNOWN)", lic: UNKNOWN}
+    independence: semi (Bright Challenge 2026 test event whose ablation motivated C1)
+  venezuela_eq_2026:
+    labels: {src: "CEMS EMSR884 grading (optical photo-interpretation, partial AOIs, per-class counts UNKNOWN)", lic: CEMS free with attribution}
+    sar: {src: "Capella open data items 2026-06-25..29, location UNKNOWN; Umbra UNKNOWN", lic: CC-BY-4.0}
+    optical_pre: {src: "UNKNOWN at VHR under an open licence (Planet basemap 4.8 m CC BY-NC; ESRI/Bing under provider terms)", lic: UNKNOWN}
+    independence: high (after MaRS cut-off and DINOv3 release)
+    excluded_labels: "HOT fAIr layers are AI-derived (xBD-trained model): never ground truth"
+  jamaica_melissa_2025:
+    labels: {src: "CEMS EMSR847 grading (optical); building-level classes/counts UNKNOWN", lic: CEMS free with attribution}
+    sar: {src: "Capella open items 2025-10-30..11-03, location UNKNOWN; ICEYE/CSK commercial", lic: CC-BY-4.0 for Capella}
+    independence: semi (Bright Challenge 2026 test event)
+checkpoints:
+  resnet34.a1_in1k:            {lic: Apache-2.0, data: ImageNet-1k, contamination: none, campaign: 1}
+  convnext_tiny.fb_in22k_ft_in1k: {lic: Apache-2.0, data: ImageNet-22k/1k, contamination: none, campaign: 1}
+  bright_zenodo_15349462:      {lic: CC-BY-4.0 (record licence, read 2026-12-16 from a cached copy dated 2026-11-10), data: "BRIGHT standard_ML train split (14 events incl. ood_ext)", contamination: "trained on all R-core events and on ood_ext; usable only as R0 reference (E1), never as init or component"}
+  dinov3_vitl16_sat493m:       {lic: "DINOv3 License (custom): redistribution must show 'Built with DINOv3'; bans military/warfare, nuclear, espionage, weapons uses", data: "Maxar RGB 0.6 m, period/geography UNKNOWN", contamination: "image overlap with BRIGHT Maxar optical possible, UNKNOWN", campaign: "2 candidate after checks (D6)"}
+  mars_swinv2:                 {lic: "Zenodo CC BY 4.0; GitHub licence UNKNOWN", data: "4,225 Umbra+Capella scenes to 2024-12-30 incl. disaster scenarios, no scene list", contamination: "likely image overlap with BRIGHT SAR (HYPOTHESIS)", campaign: excluded (D6)}
+  sarmae:                      {lic: "code CC BY-NC 4.0, weights licence not stated", data: "SAR-1M, which contains BRIGHT (149,872 images, VERIFIED)", contamination: "image contamination w.r.t. BRIGHT (VERIFIED)", campaign: excluded (D6)}

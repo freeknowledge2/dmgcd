@@ -1,0 +1,38 @@
+# Inputs of tools/research_v2/budget_model.py (Phase 01, P01-6). Throughput is derived from FLOPs, never assumed:
+#   samples/s per T4 = achieved_tflops * 1000 / gflop_fwd_bwd_per_sample.
+# FLOPs per sample: MEASURED on CPU with torch.utils.flop_counter (fwd + bwd, batch 1) on 2026-12-16:
+#   bright_unet 640: 1808.2 GFLOP, bright_unet 512: 1157.2, A_r34 512: 304.6, B crossattn 512: 937.3.
+# Models with a measured throughput use it (x measured_factor); others use achieved_tflops.
+# Achieved TFLOPS anchors (MEASURED throughput x MEASURED FLOPs): A_r34 17.9 img/s -> 5.45; B 10.1-11.0 img/s -> 9.5-10.3.
+schema: dmgcd.budget_model/1
+session:
+  max_wall_h: 11.25          # CLAUDE.md --time-budget-h default
+  gpus_per_session: 2
+scenarios:
+  conservative: {achieved_tflops: 5.45, measured_factor: 0.95, ddp_efficiency: 0.85, session_overhead_h: 0.5, reserve_frac: 0.25, eval_overhead_frac: 0.15}
+  realistic:    {achieved_tflops: 8.0,  measured_factor: 1.0,  ddp_efficiency: 0.90, session_overhead_h: 0.35, reserve_frac: 0.15, eval_overhead_frac: 0.10}
+  optimistic:   {achieved_tflops: 10.3, measured_factor: 1.05, ddp_efficiency: 0.95, session_overhead_h: 0.25, reserve_frac: 0.10, eval_overhead_frac: 0.08}
+models:
+  bright_unet_640: {gflop: 1808.2}
+  bright_unet_512: {gflop: 1157.2}
+  a_r34_512: {gflop: 304.6, measured_img_s: 17.9}
+  b_crossattn_512: {gflop: 937.3, measured_img_s: 10.5}
+# Fixed-cost items are wall hours of one 2xT4 session (not FLOP-based).
+campaigns:
+  campaign1:
+    fixed:
+      - {id: X00_microbench, wall_h: 1.5, note: "M1-M5: env/quota check, loader, paired throughput, DDP scaling; script tools/research_v2/microbench_t4.py"}
+    runs:
+      - {id: B0off_reduced_200k, model: bright_unet_640, samples: 200000, n_runs: 1, gpus: 2, note: "official code, 25% of the 800k exposure; NOT a reproduction"}
+      - {id: B0dual_75k, model: a_r34_512, samples: 75000, n_runs: 1, gpus: 1}
+      - {id: B0dual_225k, model: a_r34_512, samples: 225000, n_runs: 2, gpus: 1}
+      - {id: B0dual_450k, model: a_r34_512, samples: 450000, n_runs: 1, gpus: 1}
+      - {id: X14_optical_only_225k, model: a_r34_512, samples: 225000, n_runs: 1, gpus: 1}
+  b0off_full_recipe:
+    runs:
+      - {id: B0off_full_800k, model: bright_unet_640, samples: 800000, n_runs: 1, gpus: 2, note: "upstream exposure: 800k crops of 640 = 50k steps x batch 16"}
+  campaign2_per_seed_count:
+    # H1 (candidate vs B0) and H2 (candidate vs same model with SAR replaced) on fold B: 3 configurations x n seeds.
+    per_seed:
+      - {id: H1H2_config, model: a_r34_512, samples: 225000, n_configs: 3, gpus: 1, note: "candidate cost assumed equal to A_r34 (unknown until a candidate is approved)"}
+    seeds: [2, 3, 5, 10]
