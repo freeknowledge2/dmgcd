@@ -3,6 +3,10 @@
 ``python tools/research_v2/microbench_t4.py --model bright_unet --crop 640 --batch 8 --out <dir> [--iters 200]``
 ``python tools/research_v2/microbench_t4.py --model a_r34 --crop 512 --batch 8 --out <dir>``
 ``python tools/research_v2/microbench_t4.py --model bright_unet --crop 64 --batch 2 --iters 3 --warmup 1 --device cpu --out <dir>``
+DDP (Phase 01B): ``torchrun --standalone --nproc_per_node 2 tools/research_v2/microbench_t4.py --model bright_unet --crop 640
+--batch 8 --out <dir>`` (``--batch`` is per rank; the result reports global samples/s and the DDP efficiency needs the
+1-GPU run of the same config: eff = global_2gpu / (2 * single_gpu)). ``--official-loss`` uses CE + 0.75 Lovasz
+(the B-REDUCED loss) instead of the CE proxy. On CUDA the precision lock is required (``dmgcd.precision``).
 
 On CUDA: FP16 only, ``torch.autocast(device_type="cuda", dtype=torch.float16)`` + ``torch.amp.GradScaler("cuda")``,
 loss in FP32 (CE + Lovasz-free CE proxy: cross entropy on FP32 logits), order scale(loss).backward -> unscale_ ->
@@ -29,6 +33,8 @@ import yaml
 
 from dmgcd.errors import CliResult, ConfigMismatchError, EnvironmentPreconditionError, cli_entry
 from dmgcd.io_utils import atomic_write_json
+from dmgcd.precision import load_precision_lock
+from dmgcd.v2.dist import all_gather_objects, destroy, init_from_env
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,7 +55,11 @@ def build(name: str) -> tuple[torch.nn.Module, str]:
     return build_model(types.SimpleNamespace(**cfg), 0.1), "pair"
 
 
-def _loss(out: Any, target: torch.Tensor) -> torch.Tensor:
+def _loss(out: Any, target: torch.Tensor, official: bool = False) -> torch.Tensor:
+    if official and not isinstance(out, dict):
+        from dmgcd.v2.train_b0 import loss_fn
+
+        return loss_fn(out, target, 0.75)
     if isinstance(out, dict):
         dmg = out["dmg"].float()
         loc = out["loc"].float()
@@ -74,6 +84,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--iters", type=int, default=200)
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
+    ap.add_argument("--official-loss", action="store_true", help="CE + 0.75 Lovasz (B-REDUCED) instead of the CE proxy")
     ap.add_argument("--out", type=Path, required=True)
     return ap.parse_args(argv)
 
@@ -84,13 +95,26 @@ def main(argv: list[str] | None = None) -> CliResult:
     a = _parse(list(sys.argv[1:] if argv is None else argv))
     if a.device == "cuda" and not torch.cuda.is_available():
         raise EnvironmentPreconditionError("CUDA requested but not available; use --device cpu for a dry run", context={})
-    dev = torch.device(a.device)
+    info, dev = init_from_env(a.device)
+    try:
+        return _bench(a, info, dev)
+    finally:
+        destroy(info)
+
+
+def _bench(a: argparse.Namespace, info: Any, dev: torch.device) -> CliResult:
+    cuda = dev.type == "cuda"
+    if cuda:
+        load_precision_lock(require=True)
     model, style = build(a.model)
     model = model.to(dev).to(memory_format=torch.channels_last).train()
+    if info.enabled:
+        if cuda:
+            model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
+        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[info.local_rank] if cuda else None)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=5e-3)
-    cuda = dev.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=cuda)
-    g = torch.Generator().manual_seed(0)
+    g = torch.Generator().manual_seed(1000 + info.rank)
     pre = torch.rand(a.batch, 3, a.crop, a.crop, generator=g).to(dev).contiguous(memory_format=torch.channels_last)
     post = torch.rand(a.batch, 1, a.crop, a.crop, generator=g).to(dev).contiguous(memory_format=torch.channels_last)
     target = torch.randint(0, 4, (a.batch, a.crop, a.crop), generator=g).to(dev)
@@ -100,7 +124,7 @@ def main(argv: list[str] | None = None) -> CliResult:
         opt.zero_grad(set_to_none=True)
         with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=cuda):
             out = model(x6) if style == "concat6" else model(pre, post)
-        loss = _loss(out, target)
+        loss = _loss(out, target, a.official_loss)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -113,23 +137,34 @@ def main(argv: list[str] | None = None) -> CliResult:
     if cuda:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
+    info.barrier()
     t0 = time.perf_counter()
     last = 0.0
     for _ in range(a.iters):
         last = step()
     if cuda:
         torch.cuda.synchronize()
+    info.barrier()
     dt = time.perf_counter() - t0
-    res = {"model": a.model, "crop": a.crop, "batch": a.batch, "iters": a.iters, "warmup": a.warmup, "device": a.device,
-           "precision": "fp16_autocast" if cuda else "fp32_cpu_dry_run", "seconds": dt,
-           "samples_per_s": a.batch * a.iters / dt, "ms_per_step": 1000 * dt / a.iters, "last_loss": last,
-           "peak_vram_gb": torch.cuda.max_memory_allocated() / 1e9 if cuda else None,
-           "gpu_name": torch.cuda.get_device_name(0) if cuda else None, "clocks_after": _clocks() if cuda else None,
-           "torch": torch.__version__}
-    a.out.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(a.out / f"microbench_{a.model}_{a.crop}_bs{a.batch}.json", res)
+    per_rank = {"rank": info.rank, "seconds": dt, "peak_vram_gb": torch.cuda.max_memory_allocated() / 1e9 if cuda else None,
+                "gpu_name": torch.cuda.get_device_name(dev) if cuda else None}
+    ranks = all_gather_objects(per_rank, info)
+    world = info.world_size
+    slowest = max(r["seconds"] for r in ranks)  # type: ignore[index]
+    res = {"model": a.model, "crop": a.crop, "batch_per_rank": a.batch, "world_size": world, "ddp": info.enabled,
+           "backend": info.backend, "iters": a.iters, "warmup": a.warmup, "device": a.device,
+           "loss": "ce_plus_0.75_lovasz" if a.official_loss else "ce_proxy",
+           "precision": "fp16_autocast" if cuda else "fp32_cpu_dry_run", "seconds": slowest,
+           "samples_per_s": world * a.batch * a.iters / slowest, "samples_per_s_per_rank": a.batch * a.iters / slowest,
+           "ms_per_step": 1000 * slowest / a.iters, "last_loss": last, "ranks": ranks,
+           "clocks_after": _clocks() if cuda else None, "torch": torch.__version__,
+           "cuda_version": torch.version.cuda, "nccl": ".".join(map(str, torch.cuda.nccl.version())) if cuda else None}
+    if info.main:
+        a.out.mkdir(parents=True, exist_ok=True)
+        tag = f"_ddp{world}" if info.enabled else ""
+        atomic_write_json(a.out / f"microbench_{a.model}_{a.crop}_bs{a.batch}{tag}.json", res)
     return CliResult(status="OK" if cuda else "DRY_RUN_CPU", details=res,
-                     summary=[f"{a.model} crop {a.crop} bs {a.batch}: {res['samples_per_s']:.2f} samples/s ({res['precision']})"])
+                     summary=[f"{a.model} crop {a.crop} bs {a.batch}x{world}: {res['samples_per_s']:.2f} samples/s ({res['precision']})"])
 
 
 if __name__ == "__main__":

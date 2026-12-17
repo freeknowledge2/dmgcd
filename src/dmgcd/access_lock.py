@@ -9,8 +9,10 @@ can be closed (:func:`close_purpose`), after which the split is never read again
 listed in the policy are refused (fail-closed) unless they appear in ``unprotected_splits``.
 
 Limits: the log must live on persistent storage (on Kaggle a dataset version or the output of the decision session
-copied back by the CLI, never only ``/kaggle/working`` of one session); concurrent writers are not locked, so the
-decision step runs in one process.
+copied back by the CLI, never only ``/kaggle/working`` of one session). Check-and-append is serialised by an
+exclusive lock file ``<log>.lock`` (``O_CREAT | O_EXCL``; works on Windows and Linux, on one filesystem), so two
+processes on the same machine cannot both pass the read limit; a lock older than ``LOCK_STALE_S`` is treated as
+left by a killed process and removed.
 
 Never allowed on protected splits: ``checkpoint_selection``, ``hparam_selection``, ``calibration``,
 ``threshold_tuning``, ``architecture_selection``, ``adaptation`` (unless the policy names a registered transductive
@@ -24,12 +26,17 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from dmgcd.errors import DataIntegrityError, DataLeakError
 
-__all__ = ["FORBIDDEN_PURPOSES", "load_policy", "policy_sha256", "file_sha256", "authorize", "close_purpose", "read_log"]
+__all__ = ["FORBIDDEN_PURPOSES", "exclusive_log", "load_policy", "policy_sha256", "file_sha256", "authorize", "close_purpose", "read_log"]
+
+LOCK_STALE_S = 600.0
+LOCK_TIMEOUT_S = 60.0
 
 FORBIDDEN_PURPOSES = ("checkpoint_selection", "hparam_selection", "calibration", "threshold_tuning",
                       "architecture_selection", "adaptation")
@@ -90,6 +97,42 @@ def read_log(log_path: Path) -> list[dict[str, Any]]:
     return out
 
 
+@contextmanager
+def exclusive_log(log_path: Path, *, timeout_s: float = LOCK_TIMEOUT_S, stale_s: float = LOCK_STALE_S) -> Iterator[None]:
+    """Hold ``<log_path>.lock`` (created with ``O_CREAT | O_EXCL``) for the duration of the block.
+
+    Raises:
+        DataLeakError: the lock could not be taken within ``timeout_s`` (another evaluation is writing the log).
+    """
+    lock = Path(str(log_path) + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > stale_s:
+                    lock.unlink()
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() > deadline:
+                raise DataLeakError(f"access log {log_path} is locked by another process ({lock}); retry later",
+                                    context={"lock": str(lock)}) from None
+            time.sleep(0.1)
+    try:
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        os.close(fd)
+        yield
+    finally:
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def close_purpose(policy: Mapping[str, Any], *, split: str, purpose: str, log_path: Path, reason: str) -> dict[str, Any]:
     """Record that a decision on ``split`` for ``purpose`` is final; later :func:`authorize` calls for it are refused.
 
@@ -98,7 +141,8 @@ def close_purpose(policy: Mapping[str, Any], *, split: str, purpose: str, log_pa
     """
     entry = {"split": split, "purpose": purpose, "event": "closed", "reason": reason, "policy_sha256": policy_sha256(policy),
              "time_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
-    _append(log_path, entry)
+    with exclusive_log(log_path):
+        _append(log_path, entry)
     return entry
 
 
@@ -112,6 +156,14 @@ def _append(log_path: Path, entry: Mapping[str, Any]) -> None:
 
 def authorize(policy: Mapping[str, Any], *, split: str, purpose: str, phase: str, model_hash: str, log_path: Path,
               manifest_path: Path | None = None, protocol_id: str | None = None) -> dict[str, Any]:
+    """Allow or refuse one evaluation request under the log lock (see :func:`_authorize_unlocked`)."""
+    with exclusive_log(Path(log_path)):
+        return _authorize_unlocked(policy, split=split, purpose=purpose, phase=phase, model_hash=model_hash,
+                                   log_path=Path(log_path), manifest_path=manifest_path, protocol_id=protocol_id)
+
+
+def _authorize_unlocked(policy: Mapping[str, Any], *, split: str, purpose: str, phase: str, model_hash: str, log_path: Path,
+                        manifest_path: Path | None = None, protocol_id: str | None = None) -> dict[str, Any]:
     """Allow or refuse one evaluation request; on success append it to the access log and return the entry.
 
     Args:

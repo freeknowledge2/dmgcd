@@ -54,3 +54,46 @@ def test_microbench_cpu_dry_run(tmp_path: Path) -> None:
 
     if not torch.cuda.is_available():
         assert mb.main(["--model", "a_r34", "--device", "cuda", "--out", str(tmp_path)]) == 2   # EnvironmentPreconditionError
+
+
+def test_microbench_ddp_gloo_dry_run(tmp_path: Path) -> None:
+    """DDP mode of the microbenchmark runs under torchrun with gloo on CPU (functional check, not a timing)."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src"), "OMP_NUM_THREADS": "1"}
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node", "2",
+           str(root / "tools" / "research_v2" / "microbench_t4.py"), "--model", "bright_unet", "--crop", "32", "--batch", "1",
+           "--iters", "2", "--warmup", "1", "--device", "cpu", "--official-loss", "--out", str(tmp_path)]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=600, cwd=root)
+    assert r.returncode == 0, r.stderr[-3000:]
+    res = json.loads((tmp_path / "microbench_bright_unet_32_bs1_ddp2.json").read_text(encoding="utf-8"))
+    assert res["world_size"] == 2 and res["backend"] == "gloo" and len(res["ranks"]) == 2
+    assert res["precision"] == "fp32_cpu_dry_run" and res["loss"] == "ce_plus_0.75_lovasz"
+
+
+def test_loader_bench_and_rcore_config(tmp_path: Path) -> None:
+    """Loader benchmark runs on synthetic tiles; the B-REDUCED config loads, filters to R-core and passes the licence check."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from bright_raw_synth import make_bright_raw
+    from dmgcd.licenses import validate_track
+    from dmgcd.v2.data import event_of, read_id_list
+    from dmgcd.v2.train_b0 import _check_event_sources, _filter_ids, load_config
+
+    ids = make_bright_raw(tmp_path / "b", {"turkey-earthquake": 2}, size=96)
+    (tmp_path / "l.txt").write_text("\n".join(ids), encoding="utf-8")
+    lb = _tool("loader_bench")
+    assert lb.main(["--data-root", str(tmp_path / "b"), "--split-list", str(tmp_path / "l.txt"), "--workers", "0", "2",
+                    "--n", "8", "--batch", "2", "--crop", "64", "--out", str(tmp_path / "o")]) == 0
+    root = Path(__file__).resolve().parents[1]
+    cfg = load_config(root / "configs" / "v2" / "b_reduced_rcore.yaml")
+    validate_track(cfg["track"], cfg["sources"])
+    train = _filter_ids(read_id_list(root / cfg["train_list"]), cfg["include_events"])
+    val = _filter_ids(read_id_list(root / cfg["val_list"]), cfg["include_events"])
+    assert (len(train), len(val)) == (2332, 366)
+    assert not {event_of(i) for i in train} & {"ukraine-conflict", "mexico-hurricane", "myanmar-hurricane"}
+    _check_event_sources(cfg, train)

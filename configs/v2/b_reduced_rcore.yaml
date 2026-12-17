@@ -1,0 +1,28 @@
+# B-REDUCED (Phase 01B): official BRIGHT UNet recipe at reduced compute on the official standard_ML split restricted to
+# the 11 R-core events (R-ext events are research_ok: restricted and are not trained on without an owner flag).
+# Train 2332 / val 366 tiles (counted from configs/splits/bright_official_standard_ML, 2026-12-17).
+# NOT a reproduction of the full BRIGHT model: 8000 steps x 16 = 128k samples (~55 passes) vs official 50k steps
+# (~274 passes over 2918 tiles). max_steps is ESTIMATED to fit ~6 quota h and is updated after the X00 microbenchmark.
+experiment_id: B-REDUCED-rcore
+track: research
+sources: ["bright:@rcore", "bright_benchmark_code"]
+allow_restricted_training: false
+train_list: configs/splits/bright_official_standard_ML/train_set.txt
+val_list: configs/splits/bright_official_standard_ML/val_set.txt
+include_events: [bata-explosion, beirut-explosion, congo-volcano, haiti-earthquake, hawaii-wildfire, la_palma-volcano,
+                 libya-flood, marshall-wildfire, morocco-earthquake, noto-earthquake, turkey-earthquake]
+crop: 640
+global_batch: 16
+lr: 1.0e-4
+weight_decay: 5.0e-3
+lovasz_weight: 0.75
+clip_grad_norm: 0.0
+max_steps: 8000
+eval_every_steps: 1000
+ckpt_every_min: 15.0
+seed: 0
+sync_bn: true
+keep_best_val: true
+val_split_name: val_iid
+phase: campaign1
+min_components: 50
