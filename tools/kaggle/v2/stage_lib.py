@@ -18,12 +18,14 @@ token-like strings and fails the stage if one is found.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import glob
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -116,14 +118,34 @@ class Stage:
                     **(env or {})}
         self.log(f"RUN {name}: {' '.join(map(str, args))} (timeout {timeout_s:.0f} s)")
         t = time.time()
+        # On timeout the whole process tree is killed: the descendants found in /proc (torch.distributed.run starts its
+        # workers in their own sessions, so neither killing the launcher nor its process group reaches them), then the
+        # group, then whatever still holds a GPU.
+        posix = hasattr(os, "killpg")
+        proc = subprocess.Popen(list(map(str, args)), cwd=str(cwd or self.repo), env=full_env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=posix)
         try:
-            p = subprocess.run(list(map(str, args)), cwd=str(cwd or self.repo), env=full_env, capture_output=True, text=True,
-                               timeout=max(1.0, timeout_s))
-        except subprocess.TimeoutExpired as exc:
-            out = (exc.stdout or "") + (exc.stderr or "") if isinstance(exc.stdout, str) else ""
-            (logs / f"{name}.txt").write_text(out, encoding="utf-8")
-            self.check(f"cmd:{name}", False, {"timeout_s": timeout_s}, required=required)
+            stdout, stderr = proc.communicate(timeout=max(1.0, timeout_s))
+        except subprocess.TimeoutExpired:
+            tree = _descendants(proc.pid)
+            for pid in tree:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            if posix:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            proc.kill()
+            try:
+                stdout, stderr = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                stdout, stderr = "", "(output pipes still held after kill)"
+            killed = kill_gpu_leftovers(self.log)
+            (logs / f"{name}.txt").write_text((stdout or "") + "\n----- stderr -----\n" + (stderr or ""), encoding="utf-8")
+            self.check(f"cmd:{name}", False, {"timeout_s": timeout_s, "killed_descendants": tree, "killed_process_group": posix,
+                                                 "gpu_leftovers_killed": killed},
+                       required=required)
             return None
+        p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
         (logs / f"{name}.txt").write_text(p.stdout + "\n----- stderr -----\n" + p.stderr, encoding="utf-8")
         self.log(f"EXIT {name}: {p.returncode} in {time.time() - t:.1f} s\n{(p.stdout + p.stderr)[-tail:]}")
         self.check(f"cmd:{name}", p.returncode in expect, {"exit": p.returncode, "expected": list(expect),
@@ -202,7 +224,7 @@ def code_identity(repo: Path) -> dict[str, Any]:
     info: dict[str, Any] = {}
     cv = Path(repo) / "CODE_VERSION.json"
     if cv.is_file():
-        info.update(json.loads(cv.read_text(encoding="utf-8")))
+        info.update(json.loads(cv.read_text(encoding="utf-8-sig")))  # tolerate a BOM (Windows PowerShell 5.1 upload)
     elif shutil.which("git") and (Path(repo) / ".git").exists():
         r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=False)
         info["commit"] = r.stdout.strip() or None
@@ -211,6 +233,75 @@ def code_identity(repo: Path) -> dict[str, Any]:
         p = Path(repo) / rel
         info.setdefault("sha256", {})[rel] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
     return info
+
+
+def _descendants(root: int) -> list[int]:
+    """All descendant pids of ``root`` from /proc (Linux; empty elsewhere), children before their parents' siblings."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    children: dict[int, list[int]] = {}
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+        except OSError:
+            continue
+        ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+        children.setdefault(ppid, []).append(int(d.name))
+    out, todo = [], [root]
+    while todo:
+        for c in children.get(todo.pop(), []):
+            out.append(c)
+            todo.append(c)
+    return out
+
+
+def kill_gpu_leftovers(log: Callable[[str], None]) -> list[int]:
+    """Kill compute processes still on the GPUs (other than this one) after a timed-out step; returns their pids.
+
+    Without this a hung DDP job would keep its GPU memory and later steps would see out-of-memory errors that the
+    benchmark would misread as "does not fit".
+    """
+    smi = shutil.which("nvidia-smi")
+    if smi is None:
+        return []
+    r = subprocess.run([smi, "--query-compute-apps=pid", "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                       timeout=30, check=False)
+    pids = sorted({int(x) for x in r.stdout.split() if x.strip().isdigit()} - {os.getpid()})
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    if pids:
+        log(f"killed GPU leftovers {pids}")
+        time.sleep(5)
+    return pids
+
+
+def sha256_file(path: Path) -> str:
+    """sha256 hex digest of a file (streamed)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_frozen_committed(st: "Stage", folds: Path) -> None:
+    """K03 / X00: the K02 outputs must be the ones committed to the code (``configs/v2/frozen/``), so a later K02
+    run in a fresh session cannot replace the draw unnoticed. BLOCKED until the runbook's commit step is done."""
+    frozen = st.repo / "configs" / "v2" / "frozen"
+    names = ("folds_v2_frozen.json", "dataset_lock.json", "access_policy_frozen.json")
+    missing = [n for n in names if not (frozen / n).is_file()]
+    if missing:
+        st.block(f"K02 outputs {missing} are not committed to configs/v2/frozen/ of the uploaded code: run the runbook step "
+                 "'commit the frozen folds' (kaggle_v2.ps1 -Action FreezeCommit) and upload the code again")
+    sha = {n: (sha256_file(frozen / n), sha256_file(folds / n)) for n in names}
+    st.check("k02_outputs_equal_committed_frozen", all(a == b for a, b in sha.values()),
+             {n: {"committed": a[:16], "k02_output": b[:16]} for n, (a, b) in sha.items()})
 
 
 def find_repo() -> Path:

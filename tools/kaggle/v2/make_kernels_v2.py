@@ -38,6 +38,8 @@ STAGES = {
                     "1 GPU vs DDP, loader, end-to-end smoke with resume, DDP evaluation parity, VRAM, utilisation."},
 }
 
+DEFAULT_X00_WALL_S = 3600  # 2.0 quota hours at the assumed worst-case billing of 2 quota hours per wall hour
+
 SETUP = r'''
 import glob, json, os, shutil, subprocess, sys, time
 from pathlib import Path
@@ -47,7 +49,7 @@ assert hits, 'dmgcd code not found: attach the private dataset <owner>/dmgcd-cod
 REPO = Path('/tmp/dmgcd')
 shutil.rmtree(REPO, ignore_errors=True)
 shutil.copytree(os.path.dirname(hits[0]), REPO)
-print('code', hits[0], json.loads((REPO / 'CODE_VERSION.json').read_text()) if (REPO / 'CODE_VERSION.json').exists() else 'no CODE_VERSION.json')
+print('code', hits[0], json.loads((REPO / 'CODE_VERSION.json').read_text(encoding='utf-8-sig')) if (REPO / 'CODE_VERSION.json').exists() else 'no CODE_VERSION.json')
 NEED_PIP = __NEED_PIP__
 if NEED_PIP:
     try:
@@ -55,6 +57,7 @@ if NEED_PIP:
     except ImportError:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'rasterio>=1.3'], check=True)
 os.environ.update({'DMGCD_REPO': str(REPO), 'PYTHONPATH': str(REPO / 'src'), 'PYTHONUNBUFFERED': '1'})
+__STAGE_ENV__
 '''
 
 RUN = r'''
@@ -81,7 +84,7 @@ def _cell(src: str) -> dict:
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": src.strip("\n").splitlines(keepends=True)}
 
 
-def notebook(stage: str) -> dict:
+def notebook(stage: str, x00_wall_s: int = DEFAULT_X00_WALL_S) -> dict:
     s = STAGES[stage]
     acc = "GPU T4 x2" if s["gpu"] else "None (CPU)"
     md = (f"# DMGCD 2.0 Phase 02 - {stage}\n\n{s['what']}\n\n"
@@ -90,6 +93,9 @@ def notebook(stage: str) -> dict:
           "- Output: `/kaggle/working/" + stage.lower() + "/stage_report.json` (verdict PASS / FAIL / BLOCKED) and `stage_log.txt`.\n"
           "- Do not edit the code cells; only the inputs and settings above are configured.\n")
     setup = SETUP.replace("__NEED_PIP__", "True" if stage in ("K00", "K01", "K03") else "False")
+    # X00: the wall limit of this push (= kaggle kernels push -t) is written into the notebook, so the script's internal
+    # deadline matches the server-side hard stop (kaggle_v2.ps1 regenerates the X00 notebook at every push).
+    setup = setup.replace("__STAGE_ENV__", f"os.environ['DMGCD_X00_WALL_S'] = '{int(x00_wall_s)}'" if stage == "X00" else "")
     run = RUN.replace("__STAGE__", stage).replace("__SCRIPT__", s["script"])
     return {"cells": [{"cell_type": "markdown", "metadata": {}, "source": md.splitlines(keepends=True)}, _cell(setup), _cell(run)],
             "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
@@ -111,13 +117,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--owner", required=True, help="Kaggle username (owner of dmgcd-code and the notebooks)")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--only", choices=sorted(STAGES), default=None, help="generate one stage only")
+    ap.add_argument("--x00-wall-s", type=int, default=DEFAULT_X00_WALL_S,
+                    help="X00 wall limit in s, embedded in the notebook; must equal the -t of the push (60..7200)")
     a = ap.parse_args()
+    if not 60 <= a.x00_wall_s <= 7200:
+        raise SystemExit(f"--x00-wall-s {a.x00_wall_s} outside 60..7200 (X00 budget is at most 2 quota hours)")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", a.owner):
         raise SystemExit(f"invalid Kaggle username {a.owner!r}")
     for stage, s in STAGES.items():
+        if a.only and stage != a.only:
+            continue
         d = a.out / stage
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{s['slug']}.ipynb").write_text(json.dumps(notebook(stage), indent=1), encoding="utf-8")
+        (d / f"{s['slug']}.ipynb").write_text(json.dumps(notebook(stage, a.x00_wall_s), indent=1), encoding="utf-8")
         (d / "kernel-metadata.json").write_text(json.dumps(metadata(stage, a.owner), indent=1), encoding="utf-8")
         print(d)
     return 0

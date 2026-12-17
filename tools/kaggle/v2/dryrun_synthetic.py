@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[3]
 def _copy_repo(dst: Path) -> Path:
     code = dst / "dmgcd-code" / "dmgcd"
     shutil.copytree(ROOT, code, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pt", ".pytest_cache", "runs", "work"))
+    # as written by kaggle_v2.ps1 -Action UploadCode from Windows PowerShell 5.1: UTF-8 WITH a BOM must still be read
+    (code / "CODE_VERSION.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"commit": "dry-run", "dirty_worktree_not_uploaded": False}).encode())
     return code
 
 
@@ -99,11 +101,25 @@ def main() -> int:
         verdicts[name] = {"verdict": rep["verdict"], "exit": r.returncode, "failed_required": failed, "blocked": rep["blocked_reasons"],
                           "n_checks": rep["n_checks"]}
         print(name, json.dumps(verdicts[name]), flush=True)
+        if name == "K02" and rep["verdict"] == "PASS":
+            # kaggle_v2.ps1 -Action FreezeCommit: the frozen draw becomes part of the uploaded code ...
+            frozen = code / "configs" / "v2" / "frozen"
+            frozen.mkdir(parents=True, exist_ok=True)
+            for n in ("folds_v2_frozen.json", "dataset_lock.json", "access_policy_frozen.json", "fold_T.txt", "fold_A.txt", "fold_B.txt"):
+                shutil.copy(out / "folds" / n, frozen / n)
+            # ... and a second K02 in a fresh session (empty output directory) must refuse to draw again
+            again = a.work / "k02_redraw"
+            r2 = subprocess.run([sys.executable, str(code / "tools" / "kaggle" / "v2" / script)],
+                                env={**env, **extra, "DMGCD_STAGE_OUT": str(again)}, capture_output=True, text=True, timeout=3600)
+            rep2 = json.loads((again / "stage_report.json").read_text(encoding="utf-8"))
+            verdicts["K02_redraw_refused"] = {"verdict": "PASS" if rep2["verdict"] != "PASS" and not (again / "folds" / "dataset_lock.json").exists() else "FAIL",
+                                              "k02_rerun_verdict": rep2["verdict"], "exit": r2.returncode}
+            print("K02_redraw_refused", json.dumps(verdicts["K02_redraw_refused"]), flush=True)
         if name == "K03" and (inp / "k03-out" / "k03").is_dir():
             # the dry-run weights live outside the K03 output; mirror Kaggle, where X00 finds them next to K03's report
             shutil.copytree(wdir, inp / "k03-out" / "k03" / "weights", dirs_exist_ok=True)
     (a.work / "dryrun_summary.json").write_text(json.dumps(verdicts, indent=1))
-    ok = all(verdicts[s]["verdict"] == "PASS" for s in ("K01", "K02", "K03"))
+    ok = all(verdicts[s]["verdict"] == "PASS" for s in ("K01", "K02", "K02_redraw_refused", "K03"))
     if "X00" in verdicts:
         ok = ok and set(verdicts["X00"]["failed_required"]) <= {"gpu_t4x2_present", "precision_lock", "precision_lock_fp16"}
     return 0 if ok else 1

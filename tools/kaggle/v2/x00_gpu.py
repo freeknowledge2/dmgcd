@@ -15,7 +15,8 @@ largest micro-batch that fits at crop 640 (1 GPU, 8 per rank, OOM -> 4 -> 2 -> 1
 checkpointing), then the same configuration under DDP on 2 GPUs (global batch 16, SyncBN, NCCL) -> samples/s, step time
 p50/p90, peak allocated / reserved VRAM, warm-up separated, DDP efficiency; data-loader benchmark on fold_T (1024 GeoTIFF
 decode + crop 640, workers 0/2/3/4); end-to-end smoke training of each model on fold_T with the real loader under
-torchrun (2 GPUs): a real SIGINT at the middle step, ``--resume auto``, one validation pass on fold_A (time only),
+torchrun (2 GPUs): a real SIGINT at the middle step, ``--resume auto``, one validation pass on a fixed 64-tile fold_A
+subset (time per tile only),
 periodic checkpoints (save time), GradScaler state, data-wait fraction; GPU utilisation sampled by nvidia-smi; DDP
 evaluation equal to single-GPU evaluation on 32 fold_A tiles (per-tile counts identical).
 
@@ -40,20 +41,32 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage_lib import Stage, find_input_dir, main_wrapper  # noqa: E402
+from stage_lib import Stage, check_frozen_committed, find_input_dir, main_wrapper, sha256_file  # noqa: E402
 
 MODELS = {"bright_unet": "X01_b_reduced.yaml", "dual_r34_unet": "X02_m1.yaml", "damageformer": "X03_m2.yaml"}
 BENCH_NAME = {"bright_unet": "v2_bright_unet", "dual_r34_unet": "dual_r34_unet", "damageformer": "damageformer"}
 DRY = os.environ.get("DMGCD_X00_DRYRUN_CPU") == "1"
 QUOTA_H = float(os.environ.get("DMGCD_X00_QUOTA_H", "2.0"))
 BILLING = float(os.environ.get("DMGCD_X00_BILLING_MULT", "2.0"))
-WALL_S = QUOTA_H * 3600.0 / BILLING
+# The wall limit embedded in the notebook by make_kernels_v2.py (= the -t of the push, from kaggle_v2.ps1) wins over
+# the quota / billing default, so the internal deadline always matches the server-side hard stop.
+WALL_S = float(os.environ.get("DMGCD_X00_WALL_S") or QUOTA_H * 3600.0 / BILLING)
 STARTUP_RESERVE_S = float(os.environ.get("DMGCD_X00_STARTUP_RESERVE_S", "300"))   # container start + setup cell
 REPORT_RESERVE_S = 240.0
 CROP = 64 if DRY else 640
 PER_RANK = 2 if DRY else 8
 SMOKE_STEPS = 4 if DRY else 40
-WARMUP, ITERS = (1, 2) if DRY else (10, 20)
+WARMUP, ITERS = (1, 2) if DRY else (5, 15)
+SMOKE_VAL_TILES = 4 if DRY else 64  # validation time is measured on a fixed fold-A subset and reported per tile
+# Step estimates used by the internal deadline (s, incl. process start, model build, cuDNN autotuning). Sum for a full
+# run: 3 x (150 + 180) + 240 + 300 + 300 + 420 + 180 = 2430 s against a deadline of 3600 - 300 - 240 = 3060 s.
+EST = {"bench_1gpu": 150, "bench_ddp": 180, "loader": 240, "smoke": {"bright_unet": 300, "dual_r34_unet": 300, "damageformer": 420},
+       "eval_parity": 180}
+
+
+def _est_total() -> int:
+    """Sum of the step estimates for a full run (first micro-batch fits for every model)."""
+    return len(MODELS) * (EST["bench_1gpu"] + EST["bench_ddp"]) + EST["loader"] + sum(EST["smoke"].values()) + EST["eval_parity"]
 
 
 class GpuSampler(threading.Thread):
@@ -157,12 +170,12 @@ class X00:
         candidates += [(max(1, PER_RANK // 4), True), (1, True)] if model == "damageformer" else [(1, False)]
         chosen = None
         for micro, gc in dict.fromkeys(candidates):
-            if not self.can(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", 240):
+            if not self.can(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", EST["bench_1gpu"]):
                 return
             args = ["tools/research_v2/microbench_t4.py", "--model", BENCH_NAME[model], "--crop", str(CROP), "--batch", str(PER_RANK),
                     "--micro-batch", str(micro), "--iters", str(ITERS), "--warmup", str(WARMUP), "--device", self.device, "--out", str(out)]
             args += ["--grad-checkpoint"] if gc else []
-            p = st.run(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", self.torchrun(1, args), timeout_s=min(600, self.remaining()),
+            p = st.run(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", self.torchrun(1, args), timeout_s=min(450, self.remaining()),
                        required=False)
             if p is not None and p.returncode == 0:
                 chosen = (micro, gc, args)
@@ -179,9 +192,9 @@ class X00:
         tag += "_gc" if gc else ""
         one = json.loads((out / f"microbench_{BENCH_NAME[model]}_{CROP}_bs{PER_RANK}{tag}.json").read_text(encoding="utf-8"))
         self.results[model].update(micro_batch=micro, grad_checkpoint=gc, bench_1gpu=one)
-        if not self.can(f"bench_ddp_{model}", 300):
+        if not self.can(f"bench_ddp_{model}", EST["bench_ddp"]):
             return
-        p = st.run(f"bench_ddp_{model}", self.torchrun(2, args), timeout_s=min(600, self.remaining()))
+        p = st.run(f"bench_ddp_{model}", self.torchrun(2, args), timeout_s=min(450, self.remaining()))
         f = out / f"microbench_{BENCH_NAME[model]}_{CROP}_bs{PER_RANK}_ddp2{tag}.json"
         if p is not None and p.returncode == 0 and f.is_file():
             two = json.loads(f.read_text(encoding="utf-8"))
@@ -192,13 +205,13 @@ class X00:
             st.check(f"loss_finite_bench_{model}", two["last_loss"] == two["last_loss"] and abs(two["last_loss"]) < 1e4, two["last_loss"])
 
     def loader(self, data: Path, folds: Path) -> None:
-        if not self.can("loader_bench", 420):
+        if not self.can("loader_bench", EST["loader"]):
             return
-        workers = ["0", "2"] if DRY else ["0", "2", "3", "4"]
+        workers = ["0", "2"] if DRY else ["0", "2", "4"]
         p = self.st.run("loader_bench", [self.py, "tools/research_v2/loader_bench.py", "--data-root", str(data), "--split-list",
-                                         str(folds / "fold_T.txt"), "--workers", *workers, "--n", "8" if DRY else "96", "--batch",
+                                         str(folds / "fold_T.txt"), "--workers", *workers, "--n", "8" if DRY else "64", "--batch",
                                          str(PER_RANK), "--crop", str(CROP), "--out", str(self.st.out / "loader")],
-                        timeout_s=min(600, self.remaining()))
+                        timeout_s=min(450, self.remaining()))
         rep = self.st.out / "loader" / "report.json"
         if p is not None and rep.is_file():
             self.st.facts["loader_bench"] = json.loads(rep.read_text(encoding="utf-8")).get("details")
@@ -209,14 +222,16 @@ class X00:
         if "micro_batch" not in r:
             st.skip(f"smoke_{model}", "no fitting micro-batch from the benchmark", required=True)
             return
-        if not self.can(f"smoke_{model}", 600 if model == "damageformer" else 420):
+        if not self.can(f"smoke_{model}", EST["smoke"][model]):
             return
         cfg = yaml.safe_load((st.repo / "configs" / "v2" / "campaign1" / MODELS[model]).read_text(encoding="utf-8"))
         cfg.update(experiment_id=f"X00-smoke-{model}", data_root=str(data), train_list=str(folds / "fold_T.txt"),
                    val_list=str(folds / "fold_A.txt"), dataset_lock=str(folds / "dataset_lock.json"),
                    access_policy=str(folds / "access_policy_frozen.json"), max_steps=SMOKE_STEPS, eval_every_steps=SMOKE_STEPS,
                    ckpt_every_min=1.0, log_every_steps=max(1, SMOKE_STEPS // 8), micro_batch=r["micro_batch"],
-                   grad_checkpoint=r["grad_checkpoint"], crop=CROP, global_batch=2 * PER_RANK, verify_files=64)
+                   grad_checkpoint=r["grad_checkpoint"], crop=CROP, global_batch=2 * PER_RANK, verify_files=64,
+                   val_max_tiles=SMOKE_VAL_TILES, dataset_lock_sha256=sha256_file(folds / "dataset_lock.json"),
+                   access_policy_sha256=sha256_file(folds / "access_policy_frozen.json"))
         w = weights.get(model)
         if w:
             cfg.update(encoder_weights=w["path"], encoder_weights_sha256=w["sha256"])
@@ -228,9 +243,9 @@ class X00:
                 "2" if DRY else "3", "--access-log", str(st.out / "smoke" / "access_log.jsonl")]
         self.sampler.phase = f"smoke_{model}"
         st.run(f"smoke_{model}_interrupt", self.torchrun(2, [*base, "--debug-signal-at-step", str(SMOKE_STEPS // 2)]),
-               timeout_s=min(900, self.remaining()))
+               timeout_s=min(600, self.remaining()))
         if self.remaining() > 60:
-            st.run(f"smoke_{model}_resume", self.torchrun(2, [*base, "--resume", "auto"]), timeout_s=min(1200, self.remaining()))
+            st.run(f"smoke_{model}_resume", self.torchrun(2, [*base, "--resume", "auto"]), timeout_s=min(600, self.remaining()))
         self.sampler.phase = "idle"
         summ = run_dir / "train_summary.json"
         bl = [json.loads(x) for x in (run_dir / "budget_log.jsonl").read_text(encoding="utf-8").splitlines()] if (run_dir / "budget_log.jsonl").is_file() else []
@@ -260,7 +275,9 @@ class X00:
             "peak_vram_reserved_gb": max((w_.get("peak_vram_reserved_gb") or 0) for w_ in windows) if windows else None,
             "grad_scale": [w_.get("grad_scale") for w_ in windows], "grad_scale_drops": sum(w_.get("grad_scale_drops", 0) for w_ in windows),
             "checkpoint_save_s": [c.get("save_s") for c in ckpts], "checkpoint_bytes": max((c.get("bytes") or 0) for c in ckpts) if ckpts else None,
-            "validation_s_fold_A": [e.get("eval_s") for e in evals],
+            "validation_s_fold_A_subset": [e.get("eval_s") for e in evals],
+            "validation_tiles": [e.get("n_val_tiles") for e in evals],
+            "validation_s_per_tile": [round(e["eval_s"] / e["n_val_tiles"], 4) for e in evals if e.get("n_val_tiles")],
             "session_starts_wall_s": [x.get("session_wall_s") for x in bl if x["event"] == "session_start"],
         }
         for p in run_dir.glob("*.pt"):
@@ -273,7 +290,7 @@ class X00:
         if not ck.is_file():
             st.skip("eval_ddp_equals_single", "M1 smoke checkpoint missing", required=True)
             return
-        if not self.can("eval_ddp_equals_single", 240):
+        if not self.can("eval_ddp_equals_single", EST["eval_parity"]):
             return
         sub = st.out / "eval" / "fold_A_32.txt"
         sub.parent.mkdir(parents=True, exist_ok=True)
@@ -286,7 +303,7 @@ class X00:
                                                      "--policy", str(folds / "access_policy_frozen.json"), "--phase", "campaign1",
                                                      "--access-log", str(st.out / "eval" / "access_log.jsonl"), "--min-components", "1",
                                                      "--batch-size", "2", "--num-workers", "2", "--device", self.device, "--out", str(out)]),
-                   timeout_s=min(600, self.remaining()))
+                   timeout_s=min(300, self.remaining()))
             outs[n] = out / "per_tile_counts.csv"
         same = all(p.is_file() for p in outs.values()) and outs[1].read_text() == outs[2].read_text()
         st.check("eval_ddp_equals_single", same, {"tiles": 4 if DRY else 32})
@@ -297,7 +314,9 @@ class X00:
 def body(st: Stage) -> dict[str, Any]:
     x = X00(st)
     st.facts["budget"] = {"quota_budget_h": QUOTA_H, "billing_multiplier_assumed": BILLING, "wall_limit_s": WALL_S,
-                          "internal_deadline_s": x.deadline, "startup_reserve_s": STARTUP_RESERVE_S, "dry_run_cpu": DRY}
+                          "internal_deadline_s": x.deadline, "startup_reserve_s": STARTUP_RESERVE_S, "dry_run_cpu": DRY,
+                          "wall_limit_source": "DMGCD_X00_WALL_S (embedded in the notebook)" if os.environ.get("DMGCD_X00_WALL_S")
+                          else "quota / billing default", "step_estimates_s": EST, "estimated_total_s": _est_total()}
     x.env()
     st.require_previous()
     data = find_input_dir("DATASET_MANIFEST.json", stage="K01")
@@ -305,6 +324,7 @@ def body(st: Stage) -> dict[str, Any]:
     wjson = find_input_dir("weights_fetch.json", stage="K03")
     if data is None or folds is None or wjson is None:
         st.block("K01 dataset, K02 folds or K03 weights not found among the inputs")
+    check_frozen_committed(st, folds)
     weights = {r["model"]: r for r in json.loads((wjson / "weights_fetch.json").read_text(encoding="utf-8"))["files"]}
     for r in weights.values():  # paths inside the K03 output as mounted in this session
         r["path"] = str(wjson / Path(r["path"]).name)

@@ -1,6 +1,7 @@
 """K03 — Model & Training Pipeline Validation (Kaggle CPU session, internet on for the weights, NO accelerator).
 
-1. Preconditions: K00, K01, K02 PASS (outputs attached), K01 dataset and K02 folds found among the inputs.
+1. Preconditions: K00, K01, K02 PASS (outputs attached), K01 dataset and K02 folds found among the inputs, and the K02
+   outputs identical to the copy committed in ``configs/v2/frozen/`` of the uploaded code (runbook step after K02).
 2. ``fetch_weights.py``: timm ResNet-34 (M1) and torchvision Swin-T IMAGENET1K_V1 (M2) into the stage output,
    registry-checked; both load into the encoders (every encoder tensor initialised, sha256 pinned).
 3. CPU test suite of the v2 code (models, trainer, evaluation, data preparation, fold freeze; not slow).
@@ -25,7 +26,7 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage_lib import Stage, find_input_dir, main_wrapper  # noqa: E402
+from stage_lib import Stage, check_frozen_committed, find_input_dir, main_wrapper, sha256_file  # noqa: E402
 
 MODELS = ("bright_unet", "dual_r34_unet", "damageformer")
 
@@ -39,7 +40,10 @@ def smoke_config(repo: Path, model: str, data: Path, folds: Path, weights: dict[
     cfg.update({"experiment_id": f"K03-smoke-{model}", "data_root": str(data), "train_list": str(folds / "fold_T.txt"), "val_list": None,
                 "dataset_lock": str(folds / "dataset_lock.json"), "access_policy": str(folds / "access_policy_frozen.json"),
                 "crop": int(os.environ.get("DMGCD_SMOKE_CROP", "256")), "global_batch": 2, "max_steps": 2, "eval_every_steps": 0,
-                "verify_files": 32, "log_every_steps": 1})
+                "verify_files": 32, "log_every_steps": 1,
+                # pinned like the frozen campaign configs: the trainer refuses a lock / policy whose content differs
+                "dataset_lock_sha256": sha256_file(folds / "dataset_lock.json"),
+                "access_policy_sha256": sha256_file(folds / "access_policy_frozen.json")})
     w = weights.get(model)
     if w:
         cfg.update(encoder_weights=w["path"], encoder_weights_sha256=w["sha256"])
@@ -60,6 +64,7 @@ def body(st: Stage) -> dict[str, Any]:
     if data is None or lock is None:
         st.block("K01 dataset or K02 folds not found among the inputs")
     folds = lock
+    check_frozen_committed(st, folds)
     py = sys.executable
     wdir = st.out / "weights"
     provided = os.environ.get("DMGCD_WEIGHTS_FETCH_JSON")  # reuse weights fetched earlier (recorded, not re-downloaded)

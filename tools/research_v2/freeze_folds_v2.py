@@ -6,8 +6,9 @@ Preconditions (each refusal exits with code 3 and writes report.json):
    ``src/dmgcd/folds_v2.py`` and the amendments A1–A3 document, all by sha256);
 2. the K01 stage report has verdict PASS and names the sha256 of the manifest found in ``--data-root``;
 3. ``composition.csv`` in the data root was written from that manifest (its ``source`` column carries the sha256);
-4. the output directory holds no earlier draw (a re-run on the same inputs with ``--verify-existing`` only checks that
-   the stored draw is reproduced bit for bit; it never replaces it).
+4. neither the output directory nor the repository (``configs/v2/frozen/folds_v2_frozen.json``, committed after the
+   first K02 PASS) holds an earlier draw; a re-run reports whether it would reproduce the stored draw bit for bit and
+   never replaces it.
 
 Then exactly one draw with the registered seed (``dmgcd.folds_v2.assign_folds``). Post-draw checks: no event in two
 folds, no geographic footprint overlap between events of different folds, no near-duplicate pre images across folds (equal
@@ -56,6 +57,9 @@ def _fold_stats(tiles: list[dict[str, Any]]) -> dict[str, Any]:
             "destroyed_share_of_building_px": px["3"] / bld if bld else None}
 
 
+COMMITTED_FROZEN = Path("configs") / "v2" / "frozen" / "folds_v2_frozen.json"  # committed after the first K02 PASS (runbook)
+
+
 def freeze(data_root: Path, k01_report: Path, out: Path, prereg_path: Path, policy_path: Path) -> dict[str, Any]:
     """All checks, the single draw and the frozen outputs; returns the report details."""
     prereg = load_prereg(prereg_path)
@@ -78,11 +82,13 @@ def freeze(data_root: Path, k01_report: Path, out: Path, prereg_path: Path, poli
     record = {**rec, "status": "FROZEN", "dataset_manifest_sha256": msha, "prereg_sha256": sha256_file(prereg_path),
               "prereg_approval": approval}
     frozen_path = out / "folds_v2_frozen.json"
-    if frozen_path.exists():
-        old = json.loads(frozen_path.read_text(encoding="utf-8"))
-        same = all(old.get(k) == record[k] for k in ("T", "A", "B", "folds_sha256", "dataset_manifest_sha256", "drawn_index"))
-        raise DataIntegrityError(f"{frozen_path} already exists (draw {'reproduced identically' if same else 'DIFFERS'}); "
-                                 "a frozen draw is never replaced", context={"reproduced": same})
+    committed = prereg_path.resolve().parents[2] / COMMITTED_FROZEN
+    for existing in (frozen_path, committed):  # the committed copy also stops re-draws in fresh (empty) Kaggle sessions
+        if existing.exists():
+            old = json.loads(existing.read_text(encoding="utf-8"))
+            same = all(old.get(k) == record[k] for k in ("T", "A", "B", "folds_sha256", "dataset_manifest_sha256", "drawn_index"))
+            raise DataIntegrityError(f"{existing} already exists (draw {'reproduced identically' if same else 'DIFFERS'}); "
+                                     "a frozen draw is never replaced", context={"reproduced": same, "path": str(existing)})
     checks: dict[str, Any] = {}
     seen = [e for f in FOLDS for e in folds[f]]
     checks["disjoint_events"] = len(seen) == len(set(seen)) and set(seen) == set(R_CORE)

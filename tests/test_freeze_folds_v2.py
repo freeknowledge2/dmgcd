@@ -138,3 +138,27 @@ def test_cross_fold_near_duplicate_fails_without_redraw(tmp_path: Path) -> None:
     rec = json.loads((tmp_path / "out" / "folds_v2_frozen.json").read_text())
     assert rec["status"] == "FAILED_POST_DRAW_CHECKS" and not (tmp_path / "out" / "dataset_lock.json").exists()
     assert _freeze(p, data, rep, tmp_path / "out").returncode == 3  # the failed draw is kept, never re-drawn
+
+
+def test_reapproval_keeps_the_draw_gate_open(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    """approve -> reapprove (with a reason) -> the approval check still passes (approval_history is bookkeeping)."""
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    r = _tool("approve_prereg.py", "--approver", "test-owner", "--prereg", str(p), "--reapprove", "--reason", "typo in note",
+              "--out", str(tmp_path / "reapprove"))
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert len(json.loads(p.read_text())["approval_history"]) == 1
+    assert _freeze(p, *k01, tmp_path / "out").returncode == 0
+
+
+def test_committed_frozen_draw_blocks_new_draw(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    """After the first K02 the frozen draw is committed (configs/v2/frozen/); a fresh session with an empty output
+    directory must not draw again."""
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    first = tmp_path / "first"
+    assert _freeze(p, *k01, first).returncode == 0
+    frozen = p.parents[2] / "configs" / "v2" / "frozen"
+    frozen.mkdir(parents=True)
+    shutil.copy(first / "folds_v2_frozen.json", frozen / "folds_v2_frozen.json")
+    r = _freeze(p, *k01, tmp_path / "fresh")
+    assert r.returncode == 3 and not (tmp_path / "fresh" / "dataset_lock.json").exists(), r.stderr[-2000:]
+    assert "never replaced" in json.loads((tmp_path / "fresh" / "report.json").read_text())["message"]

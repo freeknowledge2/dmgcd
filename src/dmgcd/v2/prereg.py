@@ -25,8 +25,9 @@ PREREG_PATH = Path("configs") / "v2" / "fold_assignment_prereg.json"
 
 
 def core_sha256(doc: dict[str, Any]) -> str:
-    """sha256 of the canonical JSON of the pre-registration without ``status`` and ``approval``."""
-    core = {k: v for k, v in doc.items() if k not in ("status", "approval")}
+    """sha256 of the canonical JSON of the pre-registration without ``status``, ``approval`` and ``approval_history``
+    (approval bookkeeping is not part of the registered content; a re-approval appends to the history)."""
+    core = {k: v for k, v in doc.items() if k not in ("status", "approval", "approval_history")}
     return hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

@@ -80,6 +80,7 @@ DEFAULTS: dict[str, Any] = {
     "max_consecutive_bad_steps": 20, "access_policy": None, "access_log": None, "deterministic": False,
     "model": "bright_unet", "encoder_weights": None, "encoder_weights_sha256": None, "grad_checkpoint": False,
     "micro_batch": None, "lr_schedule": "constant", "dataset_lock": None, "verify_files": 64, "log_every_steps": 200,
+    "dataset_lock_sha256": None, "access_policy_sha256": None, "val_max_tiles": None,
 }
 SCHEDULES = ("constant",)
 RUNTIME_KEYS = frozenset({"data_root", "access_log", "access_policy", "train_list", "val_list", "dataset_lock", "encoder_weights",
@@ -134,6 +135,11 @@ def _check_weights_registry(cfg: dict[str, Any]) -> dict[str, Any] | None:
         ConfigMismatchError: weights given without sha256, unknown model/entry pairing, or prefix mismatch.
     """
     if not cfg["encoder_weights"]:
+        if cfg["encoder_weights_sha256"]:
+            raise ConfigMismatchError(
+                f"encoder_weights_sha256 is pinned but encoder_weights (the file path) is not set: model {cfg['model']!r} would "
+                "silently train from random weights; pass --set encoder_weights=<path of the pinned file>",
+                context={"model": cfg["model"], "encoder_weights_sha256": cfg["encoder_weights_sha256"]})
         return None
     if not cfg["encoder_weights_sha256"]:
         raise ConfigMismatchError("encoder_weights requires encoder_weights_sha256 (pin the exact file)", context={})
@@ -151,6 +157,25 @@ def _check_weights_registry(cfg: dict[str, Any]) -> dict[str, Any] | None:
     raise ConfigMismatchError(f"no approved weights entry for model {cfg['model']!r} in weights_registry_v2.yaml", context={})
 
 
+def _check_pinned_file(cfg: dict[str, Any], key: str) -> str | None:
+    """If ``<key>_sha256`` is pinned (frozen campaign configs), the file given in ``key`` must have exactly that sha256.
+
+    Raises:
+        DataIntegrityError: pinned but the file is missing or its content differs (stale or edited lock / policy).
+    """
+    pinned = cfg[f"{key}_sha256"]
+    if not pinned:
+        return None
+    path = Path(cfg[key]) if cfg[key] else None
+    if path is None or not path.is_file():
+        raise DataIntegrityError(f"{key}_sha256 is pinned but {key} file {path} is missing", context={"key": key, "path": str(path)})
+    got = sha256_file(path)
+    if got != pinned:
+        raise DataIntegrityError(f"{key} {path} has sha256 {got}, the frozen config pins {pinned}: stale or modified file refused",
+                                 context={"key": key, "path": str(path), "sha256": got, "expected": pinned})
+    return got
+
+
 def deviations_from_upstream(cfg: dict[str, Any], ddp: bool, micro: int, per_rank_batch: int) -> list[str]:
     """Differences from the model's upstream recipe, recorded in run_manifest.json (per model)."""
     common = ["fp16_autocast_on_cuda", "ddp_sync_bn" if ddp else "single_process", "reduced_steps_vs_upstream",
@@ -164,7 +189,10 @@ def deviations_from_upstream(cfg: dict[str, Any], ddp: bool, micro: int, per_ran
     if model == "dual_r34_unet":
         return [*common, "no upstream: DMGCD 2.0 baseline M1 (dual ResNet-34 timm a1_in1k, |diff| fusion, UNet decoder)",
                 "loss = B-REDUCED loss (CE ignore 255 + 0.75 Lovasz)"]
-    return [*common, "swin_t weights loaded from a sha256-pinned local IMAGENET1K_V1 file (upstream swin_t(weights=Swin_T_Weights) "
+    return [*common, "ce_ignore_index_255 for dmg and loc CE (upstream ce_loss_clf has no ignore_index)",
+            "upstream 'skip batch if all labels are 255' dropped: an all-255 micro-batch gives a non-finite CE and the whole "
+            "optimizer step is skipped by the agreed finite check (counted in skipped_steps)",
+            "swin_t weights loaded from a sha256-pinned local IMAGENET1K_V1 file (upstream swin_t(weights=Swin_T_Weights) "
                      "raises TypeError)", "unused swin norm/head frozen", "global batch 16 (upstream DamageFormer script: 8)",
             "grad_checkpoint" if cfg.get("grad_checkpoint") else "no_grad_checkpoint"]
 
@@ -225,10 +253,15 @@ class Trainer:
                                              val_list=Path(cfg["val_list"]) if cfg["val_list"] else None,
                                              verify_files=int(cfg["verify_files"]) if info.main else 0)
         self.weights_entry = _check_weights_registry(cfg)
+        self.pinned_inputs = {"dataset_lock_sha256": _check_pinned_file(cfg, "dataset_lock"),
+                              "access_policy_sha256": _check_pinned_file(cfg, "access_policy")}
+        self.config_change_allowed: list[str] = []
         seed_everything(derive_seed(int(cfg["seed"]), "global"), deterministic=bool(cfg["deterministic"]))
         root = Path(cfg["data_root"])
         self.train_ids = _filter_ids(read_id_list(Path(cfg["train_list"])), cfg["include_events"])
         self.val_ids = _filter_ids(read_id_list(Path(cfg["val_list"])), cfg["include_events"]) if cfg["val_list"] else []
+        if cfg["val_max_tiles"]:  # smoke / benchmark runs only (hashed): the first N ids of the locked list, sorted
+            self.val_ids = sorted(self.val_ids)[: int(cfg["val_max_tiles"])]
         overlap = set(self.train_ids) & set(self.val_ids)
         if overlap:
             raise DataIntegrityError(f"{len(overlap)} ids in both train and val lists", context={"examples": sorted(overlap)[:5]})
@@ -275,16 +308,27 @@ class Trainer:
 
     # ---------------------------------------------------------------- checkpoints
     def state(self) -> dict[str, Any]:
-        """Full resumable state (rank 0's view; RNG states are per-process and restored per rank from rank 0)."""
+        """Full resumable state (rank 0's view; ``rng_per_rank`` holds every rank's RNG states, gathered in :meth:`save`)."""
         return {"model": self.core.state_dict(), "optimizer": self.opt.state_dict(), "scaler": self.scaler.state_dict(),
-                "step": self.step, "sampler": self.sampler.state_dict(), "rng": capture_rng_state(), "config": self.cfg,
+                "step": self.step, "sampler": self.sampler.state_dict(), "rng": capture_rng_state(),
+                "rng_per_rank": getattr(self, "_rng_per_rank", None), "config": self.cfg,
                 "config_hash": self.config_hash, "history": self.history, "best_val": self.best_val,
                 "best_val_step": self.best_val_step, "skipped": self.skipped,
                 "run_wall_s": self.budget.total_wall_s() if self.budget else self.prior_wall_s,
                 "code_version": code_version(), "experiment_id": self.cfg["experiment_id"], "extensions": self.extensions}
 
     def save(self, name: str, reason: str) -> None:
-        """Rank 0 writes ``name`` atomically (free space checked); all ranks meet at a barrier."""
+        """Rank 0 writes ``name`` atomically (free space checked); all ranks meet at a barrier.
+
+        Every rank's RNG states are gathered first (all ranks call ``save``), so a resumed DDP run restores each rank's own
+        generators instead of copying rank 0's to all ranks.
+        """
+        if self.info.enabled:
+            gathered: list[Any] = [None] * self.info.world_size
+            tdist.all_gather_object(gathered, capture_rng_state())
+            self._rng_per_rank = gathered
+        else:
+            self._rng_per_rank = [capture_rng_state()]
         if self.info.main:
             require_free_gb(self.run_dir, 0.5)
             t0 = time.monotonic()
@@ -307,10 +351,12 @@ class Trainer:
         missing = [k for k in V2_REQUIRED if k not in ck]
         if missing:
             raise ResumeError(f"checkpoint {path} lacks keys {missing}", context={"path": str(path)})
-        if ck["config_hash"] != self.config_hash and not allow_change:
+        if ck["config_hash"] != self.config_hash:
             changed = sorted(k for k in set(ck["config"]) | set(self.cfg) if ck["config"].get(k) != self.cfg.get(k))
-            raise ConfigMismatchError(f"config of {path} differs (changed keys {changed}); refusing to resume",
-                                      context={"changed": changed})
+            if not allow_change:
+                raise ConfigMismatchError(f"config of {path} differs (changed keys {changed}); refusing to resume",
+                                          context={"changed": changed})
+            self.config_change_allowed = changed
         mine = self.sampler.state_dict()
         for k in ("seed", "world_size", "batch_size", "n_items"):
             if int(ck["sampler"][k]) != int(mine[k]):
@@ -325,6 +371,10 @@ class Trainer:
         self.skipped = int(ck.get("skipped", 0))
         self.prior_wall_s = float(ck["run_wall_s"])
         self.extensions = list(ck.get("extensions", []))
+        if self.config_change_allowed:
+            self.extensions.append({"at_step": self.step, "allow_config_change": True, "changed_keys": self.config_change_allowed,
+                                    "config_hash_from": ck["config_hash"], "config_hash_to": self.config_hash})
+            log.warning("--allow-config-change: resumed with changed keys %s (recorded)", self.config_change_allowed)
         old_max, new_max = int(ck["config"]["max_steps"]), int(self.cfg["max_steps"])
         if new_max != old_max:
             if new_max < self.step:
@@ -334,7 +384,11 @@ class Trainer:
         for g in self.opt.param_groups:
             if not math.isclose(float(g["lr"]), float(self.cfg["lr"]), rel_tol=0, abs_tol=0):
                 raise ResumeError(f"optimizer lr {g['lr']} in {path} != configured constant lr {self.cfg['lr']}", context={})
-        restore_rng_state(ck["rng"])
+        per_rank = ck.get("rng_per_rank")
+        if per_rank is not None and len(per_rank) == self.info.world_size:
+            restore_rng_state(per_rank[self.info.rank])
+        else:  # checkpoints written before per-rank gathering, or a different world size (sampler check refuses the latter)
+            restore_rng_state(ck["rng"])
         log.info("resumed %s at step %d (epoch %d, position %d)", path, self.step, self.sampler.epoch, self.sampler.position)
 
     # ---------------------------------------------------------------- loop
@@ -439,6 +493,7 @@ class Trainer:
         rec = {"step": self.step, "split": self.cfg["val_split_name"], "eF1_DD": m["eF1_DD"],
                "mIoU_official_macro": m["macro_mIoU_official"], "n_events_primary": m["n_events_primary"],
                "FAR_DD_noDamageEvents": m["FAR_DD_noDamageEvents"], "eval_s": round(time.monotonic() - t0, 2),
+               "n_val_tiles": len(self.val_ds),
                **self.pop_stats()}
         self.history.append(rec)
         improved = not math.isnan(m["macro_mIoU_official"]) and m["macro_mIoU_official"] > self.best_val
@@ -571,6 +626,8 @@ def main(argv: list[str] | None = None) -> CliResult:
                 "per_rank_batch": tr.batch, "micro_batch": tr.micro, "accum_steps": tr.accum, "model": cfg["model"],
                 "parameters": tr.n_params, "encoder_weights": tr.weights_entry, "dataset_lock": tr.lock_record,
                 "extensions": tr.extensions, "lr_schedule": cfg["lr_schedule"],
+                "allow_config_change_flag": bool(a.allow_config_change), "config_change_allowed_keys": tr.config_change_allowed,
+                "pinned_inputs_verified": tr.pinned_inputs,
                 "n_train_tiles": len(tr.train_ids), "n_val_tiles": len(tr.val_ids),
                 "events_train": sorted({event_of(i) for i in tr.train_ids}),
                 "deviations_from_upstream": deviations_from_upstream(cfg, info.enabled, tr.micro, tr.batch),

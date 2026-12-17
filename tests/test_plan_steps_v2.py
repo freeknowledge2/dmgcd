@@ -40,13 +40,17 @@ def test_cli_refuses_non_pass_and_freezes_configs(tmp_path: Path) -> None:
     summ.write_text(json.dumps(SUMMARY))
     wj.write_text(json.dumps({"files": [{"model": m, **v} for m, v in WEIGHTS.items()]}))
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    (frozen / "dataset_lock.json").write_text('{"lock": 1}')
+    (frozen / "access_policy_frozen.json").write_text('{"policy": 1}')
 
     def run(verdict: str, out: Path) -> int:
         rep = tmp_path / f"rep_{verdict}.json"
         rep.write_text(json.dumps({"stage": "X00", "verdict": verdict}))
         return subprocess.run([sys.executable, str(ROOT / "tools" / "research_v2" / "plan_steps_v2.py"), "--x00-report", str(rep),
                                "--x00-summary", str(summ), "--weights-json", str(wj), "--billing-mult", "2.0", "--x00-approved-by", "test",
-                               "--out", str(out)], env=env, capture_output=True, text=True, timeout=300).returncode
+                               "--frozen-dir", str(frozen), "--out", str(out)], env=env, capture_output=True, text=True, timeout=300).returncode
 
     assert run("FAIL", tmp_path / "f") == 3
     assert run("PASS", tmp_path / "p") == 0
@@ -56,3 +60,7 @@ def test_cli_refuses_non_pass_and_freezes_configs(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / "p" / "X03_m2.yaml")
     assert cfg["micro_batch"] == 4 and cfg["encoder_weights_sha256"].startswith("704ceda3") and cfg["max_steps"] > 0
     assert yaml.safe_load((tmp_path / "p" / "X01_b_reduced.yaml").read_text())["crop"] == 640
+    from dmgcd.io_utils import sha256_file
+
+    assert cfg["dataset_lock_sha256"] == sha256_file(frozen / "dataset_lock.json")
+    assert cfg["access_policy_sha256"] == sha256_file(frozen / "access_policy_frozen.json")

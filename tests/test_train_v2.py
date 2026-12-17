@@ -230,6 +230,48 @@ def test_pretrained_weights_need_registry_and_sha(tmp_path: Path) -> None:
     assert r2.returncode == 6, r2.stderr[-2000:]  # sha256 does not start with the registered 704ceda3 prefix
 
 
+def test_pinned_weights_without_path_refused(tmp_path: Path) -> None:
+    """M1/M2 with a pinned encoder sha but no file path would silently train from random weights: refused (code 6)."""
+    cfg = _setup(tmp_path, model="dual_r34_unet", encoder_weights_sha256="ab" * 32, max_steps=1, eval_every_steps=0)
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 6, r.stderr[-2000:]
+    assert "random weights" in json.loads((tmp_path / "run" / "report.json").read_text(encoding="utf-8"))["message"]
+
+
+def test_pinned_lock_and_policy_sha(tmp_path: Path) -> None:
+    """Frozen configs pin the sha256 of the dataset lock and the access policy: a stale or edited file is refused (3),
+    the right files are accepted and recorded in the run manifest; --allow-config-change is recorded too."""
+    from dmgcd.io_utils import sha256_file
+
+    cfg_path = _setup(tmp_path, max_steps=2, eval_every_steps=0)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    good = {"dataset_lock_sha256": sha256_file(Path(cfg["dataset_lock"])), "access_policy_sha256": sha256_file(Path(cfg["access_policy"]))}
+
+    def write(name: str, **over: object) -> Path:
+        p = tmp_path / f"{name}.yaml"
+        p.write_text(yaml.safe_dump({**cfg, **good, **over}), encoding="utf-8")
+        return p
+
+    assert _run(write("badlock", dataset_lock_sha256="0" * 64), tmp_path / "badlock").returncode == 3
+    assert _run(write("badpol", access_policy_sha256="0" * 64), tmp_path / "badpol").returncode == 3
+    r = _run(write("ok"), tmp_path / "ok", "--debug-signal-at-step", "1")
+    assert r.returncode == 0, r.stderr[-3000:]
+    man = json.loads((tmp_path / "ok" / "run_manifest.json").read_text(encoding="utf-8"))
+    assert man["pinned_inputs_verified"] == good and man["allow_config_change_flag"] is False
+    r2 = _run(write("ok", weight_decay=0.01), tmp_path / "ok", "--allow-config-change")
+    assert r2.returncode == 0, r2.stderr[-3000:]
+    man2 = json.loads((tmp_path / "ok" / "run_manifest.json").read_text(encoding="utf-8"))
+    assert man2["allow_config_change_flag"] is True and man2["config_change_allowed_keys"] == ["weight_decay"]
+    assert any(e.get("allow_config_change") for e in man2["extensions"])
+
+
+def test_val_max_tiles_subset(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path, max_steps=1, eval_every_steps=1, val_max_tiles=2)
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert json.loads((tmp_path / "run" / "run_manifest.json").read_text(encoding="utf-8"))["n_val_tiles"] == 2
+
+
 @pytest.mark.slow
 def test_m1_ddp_gloo_resume_equals_uninterrupted(tmp_path: Path) -> None:
     cfg = _setup(tmp_path, model="dual_r34_unet", micro_batch=1, eval_every_steps=0, max_steps=4, sync_bn=False)
@@ -240,6 +282,8 @@ def test_m1_ddp_gloo_resume_equals_uninterrupted(tmp_path: Path) -> None:
     res = _run(cfg, tmp_path / "part", nproc=2)
     assert res.returncode == 0, res.stderr[-3000:]
     _assert_equal_ckpt(tmp_path / "full" / "last.pt", tmp_path / "part" / "last.pt")
+    ck = torch.load(tmp_path / "part" / "last.pt", map_location="cpu", weights_only=False)
+    assert len(ck["rng_per_rank"]) == 2  # every rank's RNG state is saved and restored on its own rank
 
 
 @pytest.mark.slow

@@ -1,7 +1,7 @@
 """Freeze the campaign-I configs X01–X03 from an approved X00 report (equal-compute regime A3, P02-8).
 
 ``python tools/research_v2/plan_steps_v2.py --x00-report <x00/stage_report.json> --x00-summary <x00/x00_summary.json>
---weights-json <k03/weights/weights_fetch.json> --quota-per-run-h 3.5 --billing-mult <measured> --x00-approved-by "<name>"
+--weights-json <k03/weights/weights_fetch.json> --frozen-dir configs/v2/frozen --quota-per-run-h 3.5 --billing-mult <measured> --x00-approved-by "<name>"
 --out configs/v2/campaign1/frozen``
 
 For every model m (B-REDUCED, M1, M2) with s_m = median steady-state end-to-end samples/s of the X00 smoke run
@@ -37,7 +37,8 @@ from dmgcd.platform_utils import project_root
 
 CAMPAIGN = {"bright_unet": "X01_b_reduced.yaml", "dual_r34_unet": "X02_m1.yaml", "damageformer": "X03_m2.yaml"}
 GLOBAL_BATCH = 16
-STARTUP_H = 0.15  # container start, setup cell, model build, lock verification (checked against X00 session_start times)
+STARTUP_H = 0.15  # container start, setup cell, model build, lock verification: ESTIMATED; plan() reports the X00 smoke
+# session start times next to it (startup_check) so the owner can compare before approving; it is not adjusted automatically
 
 
 def plan(x00: dict[str, Any], weights: dict[str, Any], quota_per_run_h: float, billing: float) -> dict[str, Any]:
@@ -82,6 +83,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--x00-report", type=Path, required=True)
     ap.add_argument("--x00-summary", type=Path, required=True)
     ap.add_argument("--weights-json", type=Path, required=True)
+    ap.add_argument("--frozen-dir", type=Path, required=True,
+                    help="committed frozen folds (configs/v2/frozen): dataset_lock.json and access_policy_frozen.json are sha-pinned")
     ap.add_argument("--quota-per-run-h", type=float, default=3.5)
     ap.add_argument("--billing-mult", type=float, required=True, help="measured quota-h per wall-h of GPU T4 x2 (X00Quota)")
     ap.add_argument("--x00-approved-by", required=True)
@@ -99,12 +102,21 @@ def main(argv: list[str] | None = None) -> CliResult:
     x00 = json.loads(a.x00_summary.read_text(encoding="utf-8"))
     weights = {r["model"]: r for r in json.loads(a.weights_json.read_text(encoding="utf-8"))["files"]}
     res = plan(x00, weights, a.quota_per_run_h, a.billing_mult)
+    pins = {}
+    for key, name in (("dataset_lock_sha256", "dataset_lock.json"), ("access_policy_sha256", "access_policy_frozen.json")):
+        f = a.frozen_dir / name
+        if not f.is_file():
+            raise DataIntegrityError(f"{f} not found: run kaggle_v2.ps1 -Action FreezeCommit after K02 first", context={"path": str(f)})
+        pins[key] = sha256_file(f)
+    res["pinned_inputs"] = pins
+    res["startup_check"] = {"startup_h_assumed": STARTUP_H, "x00_smoke_session_start_wall_s": {
+        m: (x00.get("per_model", {}).get(m, {}).get("smoke") or {}).get("session_starts_wall_s") for m in CAMPAIGN}}
     a.out.mkdir(parents=True, exist_ok=True)
     for m, fname in CAMPAIGN.items():
         cfg = yaml.safe_load((project_root() / "configs" / "v2" / "campaign1" / fname).read_text(encoding="utf-8"))
         v = res["models"][m]
         cfg.update(max_steps=v["max_steps"], eval_every_steps=res["eval_every_steps"], micro_batch=v["micro_batch"],
-                   grad_checkpoint=bool(v["grad_checkpoint"]))
+                   grad_checkpoint=bool(v["grad_checkpoint"]), **pins)
         if m != "bright_unet":
             if not v["encoder_weights_sha256"]:
                 raise DataIntegrityError(f"no encoder weights sha256 for {m} in {a.weights_json}", context={})
