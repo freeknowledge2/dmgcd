@@ -1,0 +1,336 @@
+"""X00 — GPU Validation & Performance Benchmark (Kaggle GPU T4 x2, hard quota limit 2 h).
+
+Not a campaign run and not a quality experiment: no model is compared on quality, fold B and ood_ext are never read
+(the frozen dataset lock and access policy refuse them), smoke-run validation numbers are not reported.
+
+Time limit. The owner's budget is ``DMGCD_X00_QUOTA_H`` = 2.0 quota hours including failed runs. Until Kaggle's
+billing of the two-GPU machine is measured (``kaggle quota`` before/after, see the runbook), the session is assumed to
+consume quota at ``DMGCD_X00_BILLING_MULT`` = 2.0 quota hours per wall hour, so the wall limit is 1.0 h. The runbook
+pushes the kernel with ``kaggle kernels push -t <wall limit in s>`` (hard server-side stop); this script also keeps an
+internal deadline (wall limit minus a start-up reserve and a reporting reserve) and skips the remaining steps when a
+step cannot finish before it, so the report is always written.
+
+Steps (priority order): environment (2 GPUs, sm_75, CUDA / NCCL / cuDNN versions, precision lock); per model the
+largest micro-batch that fits at crop 640 (1 GPU, 8 per rank, OOM -> 4 -> 2 -> 1; DamageFormer then with gradient
+checkpointing), then the same configuration under DDP on 2 GPUs (global batch 16, SyncBN, NCCL) -> samples/s, step time
+p50/p90, peak allocated / reserved VRAM, warm-up separated, DDP efficiency; data-loader benchmark on fold_T (1024 GeoTIFF
+decode + crop 640, workers 0/2/3/4); end-to-end smoke training of each model on fold_T with the real loader under
+torchrun (2 GPUs): a real SIGINT at the middle step, ``--resume auto``, one validation pass on fold_A (time only),
+periodic checkpoints (save time), GradScaler state, data-wait fraction; GPU utilisation sampled by nvidia-smi; DDP
+evaluation equal to single-GPU evaluation on 32 fold_A tiles (per-tile counts identical).
+
+``DMGCD_X00_DRYRUN_CPU=1`` runs the same orchestration on CPU (gloo, tiny crop / steps) to test the script itself;
+its verdict is never PASS (``gpu_t4x2_present`` fails).
+Output: /kaggle/working/x00/{stage_report.json, stage_log.txt, x00_summary.json, bench/, smoke/, eval/, gpu_util.csv}.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage_lib import Stage, find_input_dir, main_wrapper  # noqa: E402
+
+MODELS = {"bright_unet": "X01_b_reduced.yaml", "dual_r34_unet": "X02_m1.yaml", "damageformer": "X03_m2.yaml"}
+BENCH_NAME = {"bright_unet": "v2_bright_unet", "dual_r34_unet": "dual_r34_unet", "damageformer": "damageformer"}
+DRY = os.environ.get("DMGCD_X00_DRYRUN_CPU") == "1"
+QUOTA_H = float(os.environ.get("DMGCD_X00_QUOTA_H", "2.0"))
+BILLING = float(os.environ.get("DMGCD_X00_BILLING_MULT", "2.0"))
+WALL_S = QUOTA_H * 3600.0 / BILLING
+STARTUP_RESERVE_S = float(os.environ.get("DMGCD_X00_STARTUP_RESERVE_S", "300"))   # container start + setup cell
+REPORT_RESERVE_S = 240.0
+CROP = 64 if DRY else 640
+PER_RANK = 2 if DRY else 8
+SMOKE_STEPS = 4 if DRY else 40
+WARMUP, ITERS = (1, 2) if DRY else (10, 20)
+
+
+class GpuSampler(threading.Thread):
+    """nvidia-smi every ``period`` s -> CSV rows (time, phase, gpu, util %, memory used MiB)."""
+
+    def __init__(self, path: Path, period: float = 5.0) -> None:
+        super().__init__(daemon=True)
+        self.path, self.period, self.phase = path, period, "idle"
+        self._stop = threading.Event()
+        self.exe = shutil.which("nvidia-smi")
+
+    def run(self) -> None:
+        if self.exe is None:
+            return
+        with self.path.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["t", "phase", "gpu", "util_pct", "mem_used_mib"])
+            t0 = time.time()
+            while not self._stop.is_set():
+                r = subprocess.run([self.exe, "--query-gpu=index,utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+                                   capture_output=True, text=True, timeout=20, check=False)
+                for line in r.stdout.strip().splitlines():
+                    i, u, m = (x.strip() for x in line.split(","))
+                    w.writerow([round(time.time() - t0, 1), self.phase, i, u, m])
+                fh.flush()
+                self._stop.wait(self.period)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def util_by_phase(path: Path) -> dict[str, Any]:
+    """Mean / p50 GPU utilisation and max memory per phase from the sampler CSV."""
+    if not path.is_file():
+        return {}
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    out: dict[str, Any] = {}
+    for ph in sorted({r["phase"] for r in rows}):
+        u = sorted(float(r["util_pct"]) for r in rows if r["phase"] == ph)
+        m = [float(r["mem_used_mib"]) for r in rows if r["phase"] == ph]
+        out[ph] = {"samples": len(u), "util_mean": round(sum(u) / len(u), 1), "util_p50": u[len(u) // 2], "mem_max_mib": max(m)}
+    return out
+
+
+class X00:
+    """State of one X00 session."""
+
+    def __init__(self, st: Stage) -> None:
+        self.st = st
+        self.deadline = WALL_S - STARTUP_RESERVE_S - REPORT_RESERVE_S
+        self.py = sys.executable
+        self.device = "cpu" if DRY else "cuda"
+        self.results: dict[str, Any] = {m: {} for m in MODELS}
+
+    def remaining(self) -> float:
+        return self.deadline - self.st.elapsed_s()
+
+    def can(self, name: str, need_s: float, *, required: bool = True) -> bool:
+        """True if ``need_s`` fits before the deadline; otherwise the step is recorded as skipped."""
+        if self.remaining() >= need_s:
+            return True
+        self.st.skip(name, f"budget: needs ~{need_s:.0f} s, {self.remaining():.0f} s left before the internal deadline", required=required)
+        return False
+
+    def torchrun(self, nproc: int, args: list[str]) -> list[str]:
+        if nproc == 1:
+            return [self.py, *args]
+        return [self.py, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node", str(nproc), *args]
+
+    # ------------------------------------------------------------ steps
+    def env(self) -> None:
+        import torch
+
+        st = self.st
+        n = torch.cuda.device_count()
+        names = [torch.cuda.get_device_name(i) for i in range(n)]
+        caps = [torch.cuda.get_device_capability(i) for i in range(n)]
+        st.facts["gpu"] = {"count": n, "names": names, "capability": caps, "torch": torch.__version__, "cuda": torch.version.cuda,
+                           "cudnn": torch.backends.cudnn.version() if n else None,
+                           "nccl": ".".join(map(str, torch.cuda.nccl.version())) if n else None}
+        smi = shutil.which("nvidia-smi")
+        if smi:
+            r = subprocess.run([smi, "--query-gpu=name,memory.total,driver_version,pcie.link.gen.current", "--format=csv"],
+                               capture_output=True, text=True, check=False)
+            st.facts["nvidia_smi"] = r.stdout.strip()
+        st.check("gpu_t4x2_present", n == 2 and all("T4" in x for x in names) and all(c == (7, 5) for c in caps),
+                 {"names": names, "capability": caps})
+        if not DRY and n == 0:
+            st.block("no GPU attached: set Accelerator GPU T4 x2")
+        if n:
+            sys.path.insert(0, str(st.repo / "src"))
+            from dmgcd.precision import load_precision_lock
+
+            lock = st.guard("precision_lock", lambda: load_precision_lock(require=True))
+            st.check("precision_lock_fp16", lock is not None, str(lock)[:300])
+
+    def bench(self, model: str) -> None:
+        """Largest fitting micro-batch on 1 GPU, then DDP with it."""
+        st, out = self.st, self.st.out / "bench"
+        candidates: list[tuple[int, bool]] = [(PER_RANK, False), (PER_RANK // 2, False), (max(1, PER_RANK // 4), False)]
+        candidates += [(max(1, PER_RANK // 4), True), (1, True)] if model == "damageformer" else [(1, False)]
+        chosen = None
+        for micro, gc in dict.fromkeys(candidates):
+            if not self.can(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", 240):
+                return
+            args = ["tools/research_v2/microbench_t4.py", "--model", BENCH_NAME[model], "--crop", str(CROP), "--batch", str(PER_RANK),
+                    "--micro-batch", str(micro), "--iters", str(ITERS), "--warmup", str(WARMUP), "--device", self.device, "--out", str(out)]
+            args += ["--grad-checkpoint"] if gc else []
+            p = st.run(f"bench_1gpu_{model}_mb{micro}{'_gc' if gc else ''}", self.torchrun(1, args), timeout_s=min(600, self.remaining()),
+                       required=False)
+            if p is not None and p.returncode == 0:
+                chosen = (micro, gc, args)
+                break
+            oom = p is not None and "out of memory" in (p.stdout + p.stderr).lower()
+            st.log(f"{model} micro {micro} gc {gc}: {'OOM, trying smaller' if oom else 'failed (not OOM)'}")
+            if not oom:
+                break
+        st.check(f"fits_t4_{model}", chosen is not None, {"micro_batch": chosen[0] if chosen else None, "grad_checkpoint": chosen[1] if chosen else None})
+        if chosen is None:
+            return
+        micro, gc, args = chosen
+        tag = f"_mb{micro}" if micro != PER_RANK else ""
+        tag += "_gc" if gc else ""
+        one = json.loads((out / f"microbench_{BENCH_NAME[model]}_{CROP}_bs{PER_RANK}{tag}.json").read_text(encoding="utf-8"))
+        self.results[model].update(micro_batch=micro, grad_checkpoint=gc, bench_1gpu=one)
+        if not self.can(f"bench_ddp_{model}", 300):
+            return
+        p = st.run(f"bench_ddp_{model}", self.torchrun(2, args), timeout_s=min(600, self.remaining()))
+        f = out / f"microbench_{BENCH_NAME[model]}_{CROP}_bs{PER_RANK}_ddp2{tag}.json"
+        if p is not None and p.returncode == 0 and f.is_file():
+            two = json.loads(f.read_text(encoding="utf-8"))
+            eff = two["samples_per_s"] / (2 * one["samples_per_s"])
+            self.results[model].update(bench_ddp=two, ddp_efficiency=round(eff, 3))
+            st.check(f"ddp_nccl_syncbn_{model}", two["backend"] == ("gloo" if DRY else "nccl") and two["world_size"] == 2,
+                     {"backend": two["backend"], "samples_per_s": round(two["samples_per_s"], 2), "ddp_efficiency": round(eff, 3)})
+            st.check(f"loss_finite_bench_{model}", two["last_loss"] == two["last_loss"] and abs(two["last_loss"]) < 1e4, two["last_loss"])
+
+    def loader(self, data: Path, folds: Path) -> None:
+        if not self.can("loader_bench", 420):
+            return
+        workers = ["0", "2"] if DRY else ["0", "2", "3", "4"]
+        p = self.st.run("loader_bench", [self.py, "tools/research_v2/loader_bench.py", "--data-root", str(data), "--split-list",
+                                         str(folds / "fold_T.txt"), "--workers", *workers, "--n", "8" if DRY else "96", "--batch",
+                                         str(PER_RANK), "--crop", str(CROP), "--out", str(self.st.out / "loader")],
+                        timeout_s=min(600, self.remaining()))
+        rep = self.st.out / "loader" / "report.json"
+        if p is not None and rep.is_file():
+            self.st.facts["loader_bench"] = json.loads(rep.read_text(encoding="utf-8")).get("details")
+
+    def smoke(self, model: str, data: Path, folds: Path, weights: dict[str, Any]) -> None:
+        st = self.st
+        r = self.results[model]
+        if "micro_batch" not in r:
+            st.skip(f"smoke_{model}", "no fitting micro-batch from the benchmark", required=True)
+            return
+        if not self.can(f"smoke_{model}", 600 if model == "damageformer" else 420):
+            return
+        cfg = yaml.safe_load((st.repo / "configs" / "v2" / "campaign1" / MODELS[model]).read_text(encoding="utf-8"))
+        cfg.update(experiment_id=f"X00-smoke-{model}", data_root=str(data), train_list=str(folds / "fold_T.txt"),
+                   val_list=str(folds / "fold_A.txt"), dataset_lock=str(folds / "dataset_lock.json"),
+                   access_policy=str(folds / "access_policy_frozen.json"), max_steps=SMOKE_STEPS, eval_every_steps=SMOKE_STEPS,
+                   ckpt_every_min=1.0, log_every_steps=max(1, SMOKE_STEPS // 8), micro_batch=r["micro_batch"],
+                   grad_checkpoint=r["grad_checkpoint"], crop=CROP, global_batch=2 * PER_RANK, verify_files=64)
+        w = weights.get(model)
+        if w:
+            cfg.update(encoder_weights=w["path"], encoder_weights_sha256=w["sha256"])
+        path = st.out / "smoke" / f"{model}.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        run_dir = st.out / "smoke" / f"run_{model}"
+        base = ["-m", "dmgcd.v2.train", "--config", str(path), "--run-dir", str(run_dir), "--device", self.device, "--num-workers",
+                "2" if DRY else "3", "--access-log", str(st.out / "smoke" / "access_log.jsonl")]
+        self.sampler.phase = f"smoke_{model}"
+        st.run(f"smoke_{model}_interrupt", self.torchrun(2, [*base, "--debug-signal-at-step", str(SMOKE_STEPS // 2)]),
+               timeout_s=min(900, self.remaining()))
+        if self.remaining() > 60:
+            st.run(f"smoke_{model}_resume", self.torchrun(2, [*base, "--resume", "auto"]), timeout_s=min(1200, self.remaining()))
+        self.sampler.phase = "idle"
+        summ = run_dir / "train_summary.json"
+        bl = [json.loads(x) for x in (run_dir / "budget_log.jsonl").read_text(encoding="utf-8").splitlines()] if (run_dir / "budget_log.jsonl").is_file() else []
+        done = summ.is_file() and json.loads(summ.read_text(encoding="utf-8"))["step"] == SMOKE_STEPS
+        st.check(f"smoke_resume_{model}", done and sum(x["event"] == "session_start" for x in bl) == 2,
+                 {"sessions": sum(x["event"] == "session_start" for x in bl)})
+        windows = [x for x in bl if x["event"] == "train_window"]
+        steady, after_start = [], False
+        for x_ in bl:  # the first window of every session holds cuDNN autotuning / allocator warm-up: excluded
+            if x_["event"] == "session_start":
+                after_start = True
+            elif x_["event"] == "train_window":
+                if not after_start:
+                    steady.append(x_)
+                after_start = False
+        ckpts = [x for x in bl if x["event"] == "checkpoint"]
+        evals = [x for x in bl if x["event"] == "eval"]
+        if done:
+            s = json.loads(summ.read_text(encoding="utf-8"))
+            st.check(f"smoke_stable_{model}", s["skipped_steps"] == 0 and all(w_["train_loss_mean"] == w_["train_loss_mean"] for w_ in windows),
+                     {"skipped": s["skipped_steps"], "grad_scale_last": windows[-1].get("grad_scale") if windows else None})
+        r["smoke_warmup_windows_excluded"] = len(windows) - len(steady)
+        r["smoke"] = {
+            "samples_per_s_global_steady": [round(w_["samples_per_s_global"], 2) for w_ in steady],
+            "data_wait_frac_steady": [round(w_["data_wait_frac"], 3) for w_ in steady],
+            "peak_vram_alloc_gb": max((w_.get("peak_vram_alloc_gb") or 0) for w_ in windows) if windows else None,
+            "peak_vram_reserved_gb": max((w_.get("peak_vram_reserved_gb") or 0) for w_ in windows) if windows else None,
+            "grad_scale": [w_.get("grad_scale") for w_ in windows], "grad_scale_drops": sum(w_.get("grad_scale_drops", 0) for w_ in windows),
+            "checkpoint_save_s": [c.get("save_s") for c in ckpts], "checkpoint_bytes": max((c.get("bytes") or 0) for c in ckpts) if ckpts else None,
+            "validation_s_fold_A": [e.get("eval_s") for e in evals],
+            "session_starts_wall_s": [x.get("session_wall_s") for x in bl if x["event"] == "session_start"],
+        }
+        for p in run_dir.glob("*.pt"):
+            if model != "dual_r34_unet":
+                p.unlink()
+
+    def eval_parity(self, data: Path, folds: Path) -> None:
+        st = self.st
+        ck = st.out / "smoke" / "run_dual_r34_unet" / "last.pt"
+        if not ck.is_file():
+            st.skip("eval_ddp_equals_single", "M1 smoke checkpoint missing", required=True)
+            return
+        if not self.can("eval_ddp_equals_single", 240):
+            return
+        sub = st.out / "eval" / "fold_A_32.txt"
+        sub.parent.mkdir(parents=True, exist_ok=True)
+        sub.write_text("\n".join((folds / "fold_A.txt").read_text(encoding="utf-8").split()[: 4 if DRY else 32]) + "\n", encoding="utf-8")
+        outs = {}
+        for n in (1, 2):
+            out = st.out / "eval" / f"gpu{n}"
+            st.run(f"eval_{n}gpu", self.torchrun(n, ["-m", "dmgcd.v2.evaluate", "--checkpoint", str(ck), "--data-root", str(data),
+                                                     "--split-list", str(sub), "--split-name", "fold_A", "--purpose", "monitoring",
+                                                     "--policy", str(folds / "access_policy_frozen.json"), "--phase", "campaign1",
+                                                     "--access-log", str(st.out / "eval" / "access_log.jsonl"), "--min-components", "1",
+                                                     "--batch-size", "2", "--num-workers", "2", "--device", self.device, "--out", str(out)]),
+                   timeout_s=min(600, self.remaining()))
+            outs[n] = out / "per_tile_counts.csv"
+        same = all(p.is_file() for p in outs.values()) and outs[1].read_text() == outs[2].read_text()
+        st.check("eval_ddp_equals_single", same, {"tiles": 4 if DRY else 32})
+        for p in (st.out / "smoke").rglob("*.pt"):
+            p.unlink()
+
+
+def body(st: Stage) -> dict[str, Any]:
+    x = X00(st)
+    st.facts["budget"] = {"quota_budget_h": QUOTA_H, "billing_multiplier_assumed": BILLING, "wall_limit_s": WALL_S,
+                          "internal_deadline_s": x.deadline, "startup_reserve_s": STARTUP_RESERVE_S, "dry_run_cpu": DRY}
+    x.env()
+    st.require_previous()
+    data = find_input_dir("DATASET_MANIFEST.json", stage="K01")
+    folds = find_input_dir("dataset_lock.json", stage="K02")
+    wjson = find_input_dir("weights_fetch.json", stage="K03")
+    if data is None or folds is None or wjson is None:
+        st.block("K01 dataset, K02 folds or K03 weights not found among the inputs")
+    weights = {r["model"]: r for r in json.loads((wjson / "weights_fetch.json").read_text(encoding="utf-8"))["files"]}
+    for r in weights.values():  # paths inside the K03 output as mounted in this session
+        r["path"] = str(wjson / Path(r["path"]).name)
+    x.sampler = GpuSampler(st.out / "gpu_util.csv")
+    x.sampler.start()
+    try:
+        for m in MODELS:
+            x.sampler.phase = f"bench_{m}"
+            x.bench(m)
+        x.sampler.phase = "loader"
+        x.loader(data, folds)
+        for m in MODELS:
+            x.smoke(m, data, folds, weights)
+        x.sampler.phase = "eval"
+        x.eval_parity(data, folds)
+    finally:
+        x.sampler.stop()
+    st.facts["gpu_util_by_phase"] = util_by_phase(st.out / "gpu_util.csv")
+    summary = {"definition_of_sample": f"one {CROP}x{CROP} training crop (pre RGB uint8 + post SAR uint8 + mask)",
+               "per_model": x.results, "elapsed_s": round(st.elapsed_s(), 1),
+               "quota_h_upper_bound": round((st.elapsed_s() + STARTUP_RESERVE_S) / 3600 * BILLING, 3),
+               "note": "quota actually used = difference of `kaggle quota` before / after (runbook); smoke validation metrics are "
+                       "deliberately not summarised (not a quality experiment)"}
+    (st.out / "x00_summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
+    return {"x00_summary": "x00_summary.json"}
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_wrapper("X00", body))

@@ -1,0 +1,35 @@
+# X01 B-REDUCED: official BRIGHT UNet recipe (from scratch) at the campaign-I compute budget. NOT a reproduction of the
+# published BRIGHT UNet (far fewer steps, R-core fold_T only); it is the baseline of campaign I.
+experiment_id: X01-B-REDUCED
+model: bright_unet
+sources: ["bright:@rcore", "bright_benchmark_code"]
+encoder_weights: null
+encoder_weights_sha256: null
+grad_checkpoint: false
+micro_batch: null
+track: research
+allow_restricted_training: false
+# Fair-comparison parameters, identical for X01-X03 (A3): data = fold_T (train) / fold_A (selection, monitoring only),
+# crop 640 with the official rejection-sampled crop, flips + rot90, global batch 16 (2 ranks x 8), AdamW lr 1e-4
+# constant, weight decay 5e-3, Lovasz weight 0.75, no clipping, FP16 autocast + GradScaler, SyncBN under DDP,
+# primary checkpoint last.pt, metric eF1-DD (K = 50), seeds 1 (X01-X03) and 2 (X04).
+crop: 640
+global_batch: 16
+lr: 1.0e-4
+lr_schedule: constant
+weight_decay: 5.0e-3
+lovasz_weight: 0.75
+clip_grad_norm: 0.0
+ckpt_every_min: 15.0
+seed: 1
+sync_bn: true
+keep_best_val: false
+val_split_name: fold_A
+phase: campaign1
+min_components: 50
+# Set by tools/research_v2/plan_steps_v2.py from the approved X00 report (equal-compute regime A3) and frozen in
+# configs/v2/campaign1/frozen/ before X01; the trainer refuses to start while they are null.
+max_steps: null
+eval_every_steps: null
+# Locations (runtime keys, not hashed; list and weight CONTENTS are hashed): passed with --set / --data-root from the
+# K01 dataset, K02 folds and K03 weights attached to the session.

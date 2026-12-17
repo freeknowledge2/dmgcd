@@ -39,8 +39,15 @@ from dmgcd.v2.dist import all_gather_objects, destroy, init_from_env
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(name: str) -> tuple[torch.nn.Module, str]:
-    """Model and its input style (``concat6`` for the official UNet, ``pair`` for 1.x models)."""
+V2_MODELS = ("v2_bright_unet", "dual_r34_unet", "damageformer")
+
+
+def build(name: str, grad_checkpoint: bool = False) -> tuple[torch.nn.Module, str]:
+    """Model and its input style (``concat6`` official UNet, ``pair`` 1.x models, ``v2`` campaign-I models on uint8)."""
+    if name in V2_MODELS:
+        from dmgcd.v2.models import build_model
+
+        return build_model({"model": name.removeprefix("v2_"), "grad_checkpoint": grad_checkpoint}), "v2"
     if name == "bright_unet":
         from dmgcd.models.bright_unet import BrightUNet
 
@@ -78,7 +85,9 @@ def _clocks() -> str | None:
 
 def _parse(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--model", required=True, choices=("bright_unet", "a_r34", "b_crossattn"))
+    ap.add_argument("--model", required=True, choices=("bright_unet", "a_r34", "b_crossattn", *V2_MODELS))
+    ap.add_argument("--micro-batch", type=int, default=None, help="v2 models: gradient accumulation micro-batch per rank")
+    ap.add_argument("--grad-checkpoint", action="store_true", help="damageformer: checkpoint every Swin stage")
     ap.add_argument("--crop", type=int, default=512)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--iters", type=int, default=200)
@@ -106,8 +115,10 @@ def _bench(a: argparse.Namespace, info: Any, dev: torch.device) -> CliResult:
     cuda = dev.type == "cuda"
     if cuda:
         load_precision_lock(require=True)
-    model, style = build(a.model)
+    model, style = build(a.model, a.grad_checkpoint)
     model = model.to(dev).to(memory_format=torch.channels_last).train()
+    n_params = sum(p.numel() for p in model.parameters())
+    n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     if info.enabled:
         if cuda:
             model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
@@ -119,8 +130,40 @@ def _bench(a: argparse.Namespace, info: Any, dev: torch.device) -> CliResult:
     post = torch.rand(a.batch, 1, a.crop, a.crop, generator=g).to(dev).contiguous(memory_format=torch.channels_last)
     target = torch.randint(0, 4, (a.batch, a.crop, a.crop), generator=g).to(dev)
     x6 = torch.cat([pre, post.expand(-1, 3, -1, -1)], dim=1).contiguous(memory_format=torch.channels_last)
+    micro = int(a.micro_batch or a.batch)
+    if a.batch % micro:
+        raise ConfigMismatchError(f"--batch {a.batch} not divisible by --micro-batch {micro}", context={})
+    pre8 = torch.randint(0, 256, (a.batch, 3, a.crop, a.crop), dtype=torch.uint8, generator=g).to(dev)
+    post8 = torch.randint(0, 256, (a.batch, 1, a.crop, a.crop), dtype=torch.uint8, generator=g).to(dev)
+    target_v2 = target.clone()
+    target_v2[:, :8] = 255  # the campaign loss ignores 255 (padding / unlabeled); legacy proxies keep the plain target
+
+    def step_v2() -> float:
+        """Exactly the trainer's step (dmgcd.v2.train.Trainer.train_step) without data loading: micro-batches with
+        no_sync, FP32 loss_for, no clipping (campaign default clip_grad_norm 0)."""
+        import contextlib
+
+        from dmgcd.v2.models import loss_for
+
+        opt.zero_grad(set_to_none=True)
+        acc, total = a.batch // micro, 0.0
+        for i in range(acc):
+            sl = slice(i * micro, (i + 1) * micro)
+            ctx = model.no_sync() if (info.enabled and i < acc - 1) else contextlib.nullcontext()
+            with ctx:
+                with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=cuda):
+                    out = model(pre8[sl], post8[sl])
+                loss = loss_for(a.model.removeprefix("v2_"), out, target_v2[sl])
+                scaler.scale(loss / acc).backward()
+            total += float(loss.detach()) / acc
+        scaler.unscale_(opt)
+        scaler.step(opt)
+        scaler.update()
+        return total
 
     def step() -> float:
+        if style == "v2":
+            return step_v2()
         opt.zero_grad(set_to_none=True)
         with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=cuda):
             out = model(x6) if style == "concat6" else model(pre, post)
@@ -132,28 +175,45 @@ def _bench(a: argparse.Namespace, info: Any, dev: torch.device) -> CliResult:
         scaler.update()
         return float(loss.detach())
 
+    t_w = time.perf_counter()
     for _ in range(a.warmup):
         step()
+    if cuda:
+        torch.cuda.synchronize()
+    warmup_s = time.perf_counter() - t_w
+    peak_warm = (torch.cuda.max_memory_allocated() / 1e9, torch.cuda.max_memory_reserved() / 1e9) if cuda else (None, None)
     if cuda:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
     info.barrier()
     t0 = time.perf_counter()
     last = 0.0
+    step_times: list[float] = []
     for _ in range(a.iters):
+        ts = time.perf_counter()
         last = step()
+        if cuda:
+            torch.cuda.synchronize()  # per-step timing for the steady-state distribution (adds no work)
+        step_times.append(time.perf_counter() - ts)
     if cuda:
         torch.cuda.synchronize()
     info.barrier()
     dt = time.perf_counter() - t0
+    st = sorted(step_times)
     per_rank = {"rank": info.rank, "seconds": dt, "peak_vram_gb": torch.cuda.max_memory_allocated() / 1e9 if cuda else None,
+                "peak_vram_reserved_gb": torch.cuda.max_memory_reserved() / 1e9 if cuda else None,
+                "peak_vram_warmup_alloc_reserved_gb": peak_warm, "warmup_s": warmup_s,
+                "step_ms_p50": 1000 * st[len(st) // 2], "step_ms_p90": 1000 * st[min(len(st) - 1, int(0.9 * len(st)))],
+                "step_ms_max": 1000 * st[-1],
                 "gpu_name": torch.cuda.get_device_name(dev) if cuda else None}
     ranks = all_gather_objects(per_rank, info)
     world = info.world_size
     slowest = max(r["seconds"] for r in ranks)  # type: ignore[index]
     res = {"model": a.model, "crop": a.crop, "batch_per_rank": a.batch, "world_size": world, "ddp": info.enabled,
-           "backend": info.backend, "iters": a.iters, "warmup": a.warmup, "device": a.device,
-           "loss": "ce_plus_0.75_lovasz" if a.official_loss else "ce_proxy",
+           "backend": info.backend, "iters": a.iters, "warmup": a.warmup, "parameters": n_params, "trainable_parameters": n_trainable, "device": a.device,
+           "loss": ("loss_for (campaign loss)" if style == "v2" else "ce_plus_0.75_lovasz" if a.official_loss else "ce_proxy"),
+           "micro_batch_per_rank": micro, "accum_steps": a.batch // micro, "global_batch": world * a.batch,
+           "grad_checkpoint": bool(a.grad_checkpoint), "sample_definition": f"one {a.crop}x{a.crop} crop (pre RGB + post SAR + mask)",
            "precision": "fp16_autocast" if cuda else "fp32_cpu_dry_run", "seconds": slowest,
            "samples_per_s": world * a.batch * a.iters / slowest, "samples_per_s_per_rank": a.batch * a.iters / slowest,
            "ms_per_step": 1000 * slowest / a.iters, "last_loss": last, "ranks": ranks,
@@ -162,6 +222,8 @@ def _bench(a: argparse.Namespace, info: Any, dev: torch.device) -> CliResult:
     if info.main:
         a.out.mkdir(parents=True, exist_ok=True)
         tag = f"_ddp{world}" if info.enabled else ""
+        tag += f"_mb{micro}" if micro != a.batch else ""
+        tag += "_gc" if a.grad_checkpoint else ""
         atomic_write_json(a.out / f"microbench_{a.model}_{a.crop}_bs{a.batch}{tag}.json", res)
     return CliResult(status="OK" if cuda else "DRY_RUN_CPU", details=res,
                      summary=[f"{a.model} crop {a.crop} bs {a.batch}x{world}: {res['samples_per_s']:.2f} samples/s ({res['precision']})"])

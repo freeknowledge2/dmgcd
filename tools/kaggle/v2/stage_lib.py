@@ -1,0 +1,278 @@
+"""Shared runtime of the DMGCD 2.0 Kaggle stages K00–K03 and X00 (Phase 02).
+
+Every stage writes, in its output directory (``/kaggle/working/<stage>``):
+
+* ``stage_report.json``: machine-readable checks and the verdict ``PASS`` / ``FAIL`` / ``BLOCKED``;
+* ``stage_log.txt``: the full text log (commands, exit codes, tails of their output);
+* the artefacts of the stage (manifest, folds, benchmark JSONs, ...).
+
+Verdict rules: ``BLOCKED`` when a precondition is not met (previous stage not PASS, missing input, missing
+approval, no internet, wrong accelerator); ``FAIL`` when any required check fails; ``PASS`` when every required check
+passed. Optional checks are reported but never change the verdict. A stage never starts the next one: the owner (or
+``kaggle_v2.ps1``) pushes the next stage only after reading ``stage_report.json`` with verdict PASS, and every stage
+re-checks the reports of its predecessors found among its inputs.
+
+Secrets: nothing here reads ``KAGGLE_*`` variables or ``kaggle.json``; :meth:`Stage.finish` scans the stage output for
+token-like strings and fails the stage if one is found.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+VERDICTS = ("PASS", "FAIL", "BLOCKED")
+STAGES = ("K00", "K01", "K02", "K03", "X00")
+PREVIOUS = {"K00": (), "K01": ("K00",), "K02": ("K00", "K01"), "K03": ("K00", "K01", "K02"), "X00": ("K00", "K01", "K02", "K03")}
+# Token-like strings that must never appear in outputs: Kaggle legacy keys (32 hex after "key"), KGAT_ access tokens,
+# HF tokens, generic bearer headers.
+_SECRET_PATTERNS = (re.compile(r'"key"\s*:\s*"[0-9a-f]{32}"'), re.compile(r"KGAT_[A-Za-z0-9_\-]{16,}"),
+                    re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"), re.compile(r"Authorization:\s*Bearer\s+\S{16,}", re.I))
+
+
+class StageBlocked(Exception):
+    """A precondition of the stage is not met (verdict BLOCKED)."""
+
+
+class Stage:
+    """Collects checks, logs and writes the stage report.
+
+    Args:
+        name: one of :data:`STAGES`.
+        out: output directory of the stage.
+        repo: path of the dmgcd code used by the stage.
+    """
+
+    def __init__(self, name: str, out: Path, repo: Path) -> None:
+        if name not in STAGES:
+            raise ValueError(f"unknown stage {name!r}")
+        self.name, self.out, self.repo = name, Path(out), Path(repo)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.t0 = time.time()
+        self.checks: list[dict[str, Any]] = []
+        self.facts: dict[str, Any] = {}
+        self.blocked: list[str] = []
+        self._log = (self.out / "stage_log.txt").open("a", encoding="utf-8")
+        self.log(f"===== stage {name} start {dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')} repo {repo}")
+
+    # ------------------------------------------------------------ logging
+    def log(self, msg: str) -> None:
+        """Print and append to stage_log.txt."""
+        line = f"[{time.time() - self.t0:8.1f}s] {msg}"
+        print(line, flush=True)
+        self._log.write(line + "\n")
+        self._log.flush()
+
+    def elapsed_s(self) -> float:
+        """Seconds since the stage started."""
+        return time.time() - self.t0
+
+    # ------------------------------------------------------------ checks
+    def check(self, name: str, ok: bool, evidence: Any = None, *, required: bool = True) -> bool:
+        """Record one check (``ok`` True/False) with its evidence."""
+        status = "PASS" if ok else ("FAIL" if required else "WARN")
+        self.checks.append({"name": name, "status": status, "required": required, "evidence": evidence})
+        self.log(f"CHECK {status:5s} {name}: {json.dumps(evidence, default=str)[:600]}")
+        return ok
+
+    def skip(self, name: str, reason: str, *, required: bool = False) -> None:
+        """Record a check that was not run (required skips make the verdict FAIL)."""
+        self.checks.append({"name": name, "status": "SKIPPED", "required": required, "evidence": reason})
+        self.log(f"CHECK SKIP  {name}: {reason}")
+
+    def block(self, reason: str) -> None:
+        """Record a failed precondition and stop the stage (verdict BLOCKED)."""
+        self.blocked.append(reason)
+        raise StageBlocked(reason)
+
+    def guard(self, name: str, fn: Callable[[], Any], *, required: bool = True) -> Any:
+        """Run ``fn``; an exception becomes a failed check with the traceback tail as evidence."""
+        try:
+            return fn()
+        except StageBlocked:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every failure is reported as a check
+            self.check(name, False, {"exception": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()[-1500:]},
+                       required=required)
+            return None
+
+    # ------------------------------------------------------------ commands
+    def run(self, name: str, args: Sequence[str], *, timeout_s: float, env: dict[str, str] | None = None,
+            cwd: Path | None = None, expect: Sequence[int] = (0,), required: bool = True, tail: int = 4000) -> subprocess.CompletedProcess[str] | None:
+        """Run a command with a hard timeout; full output goes to ``logs/<name>.txt`` and its tail to the log."""
+        logs = self.out / "logs"
+        logs.mkdir(exist_ok=True)
+        full_env = {**os.environ, "PYTHONPATH": str(self.repo / "src"), "PYTHONUNBUFFERED": "1", "DMGCD_ROOT": str(self.repo),
+                    **(env or {})}
+        self.log(f"RUN {name}: {' '.join(map(str, args))} (timeout {timeout_s:.0f} s)")
+        t = time.time()
+        try:
+            p = subprocess.run(list(map(str, args)), cwd=str(cwd or self.repo), env=full_env, capture_output=True, text=True,
+                               timeout=max(1.0, timeout_s))
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or "") + (exc.stderr or "") if isinstance(exc.stdout, str) else ""
+            (logs / f"{name}.txt").write_text(out, encoding="utf-8")
+            self.check(f"cmd:{name}", False, {"timeout_s": timeout_s}, required=required)
+            return None
+        (logs / f"{name}.txt").write_text(p.stdout + "\n----- stderr -----\n" + p.stderr, encoding="utf-8")
+        self.log(f"EXIT {name}: {p.returncode} in {time.time() - t:.1f} s\n{(p.stdout + p.stderr)[-tail:]}")
+        self.check(f"cmd:{name}", p.returncode in expect, {"exit": p.returncode, "expected": list(expect),
+                                                           "seconds": round(time.time() - t, 1)}, required=required)
+        return p
+
+    # ------------------------------------------------------------ previous stages
+    def require_previous(self, search_root: Path | None = None) -> dict[str, dict[str, Any]]:
+        """Find the reports of all previous stages among the inputs; BLOCKED unless each has verdict PASS."""
+        search_root = search_root or input_root()
+        found: dict[str, dict[str, Any]] = {}
+        for prev in PREVIOUS[self.name]:
+            reps = []
+            for p in glob.glob(str(search_root / "**" / "stage_report.json"), recursive=True):
+                try:
+                    r = json.loads(Path(p).read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if r.get("stage") == prev:
+                    reps.append((p, r))
+            if not reps:
+                self.block(f"report of {prev} not found under {search_root}: attach the {prev} notebook output as an input")
+            path, rep = sorted(reps, key=lambda x: x[1].get("finished", ""))[-1]
+            if rep.get("verdict") != "PASS":
+                self.block(f"{prev} verdict is {rep.get('verdict')!r} ({path}); this stage starts only after {prev} PASS")
+            found[prev] = {"path": path, **rep}
+            self.log(f"previous stage {prev}: PASS ({path}, finished {rep.get('finished')})")
+        self.facts["previous_stages"] = {k: {"path": v["path"], "finished": v.get("finished"), "code_commit": v.get("code", {}).get("commit")}
+                                         for k, v in found.items()}
+        return found
+
+    # ------------------------------------------------------------ finish
+    def _scan_secrets(self) -> list[str]:
+        hits = []
+        for p in self.out.rglob("*"):
+            if p.is_file() and p.suffix in (".json", ".txt", ".csv", ".log", ".md", ".yaml") and p.stat().st_size < 50_000_000:
+                text = p.read_text(encoding="utf-8", errors="ignore")
+                if any(rx.search(text) for rx in _SECRET_PATTERNS):
+                    hits.append(str(p.relative_to(self.out)))
+        return hits
+
+    def verdict(self) -> str:
+        """BLOCKED if a precondition failed, FAIL if a required check failed or was skipped, else PASS."""
+        if self.blocked:
+            return "BLOCKED"
+        if any(c["required"] and c["status"] in ("FAIL", "SKIPPED") for c in self.checks):
+            return "FAIL"
+        return "PASS" if self.checks else "FAIL"
+
+    def finish(self, extra: dict[str, Any] | None = None) -> str:
+        """Scan for secrets, write stage_report.json atomically and return the verdict."""
+        hits = self._scan_secrets()
+        if hits:
+            self.check("no_secrets_in_outputs", False, {"files": hits})
+        else:
+            self.check("no_secrets_in_outputs", True, "no token-like strings in stage outputs")
+        v = self.verdict()
+        rep = {"schema": "dmgcd.kaggle_stage_report/1", "stage": self.name, "verdict": v,
+               "started": dt.datetime.fromtimestamp(self.t0, dt.timezone.utc).isoformat(timespec="seconds"),
+               "finished": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+               "elapsed_s": round(self.elapsed_s(), 1), "blocked_reasons": self.blocked,
+               "n_checks": len(self.checks), "n_failed_required": sum(c["required"] and c["status"] != "PASS" for c in self.checks),
+               "checks": self.checks, "facts": self.facts, "code": code_identity(self.repo), **(extra or {})}
+        tmp = self.out / "stage_report.json.tmp"
+        tmp.write_text(json.dumps(rep, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, self.out / "stage_report.json")
+        self.log(f"===== stage {self.name} VERDICT {v} ({self.elapsed_s() / 60:.1f} min)")
+        self._log.close()
+        return v
+
+
+def code_identity(repo: Path) -> dict[str, Any]:
+    """Commit (from ``CODE_VERSION.json`` written at upload, or git) and the sha256 of key files."""
+    import hashlib
+
+    info: dict[str, Any] = {}
+    cv = Path(repo) / "CODE_VERSION.json"
+    if cv.is_file():
+        info.update(json.loads(cv.read_text(encoding="utf-8")))
+    elif shutil.which("git") and (Path(repo) / ".git").exists():
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=False)
+        info["commit"] = r.stdout.strip() or None
+    for rel in ("src/dmgcd/v2/train.py", "src/dmgcd/v2/models.py", "src/dmgcd/folds_v2.py", "configs/v2/fold_assignment_prereg.json",
+                "configs/v2/access_policy.json", "configs/precision.lock.json"):
+        p = Path(repo) / rel
+        info.setdefault("sha256", {})[rel] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+    return info
+
+
+def find_repo() -> Path:
+    """The dmgcd code: ``DMGCD_REPO`` env, else the only ``dmgcd/pyproject.toml`` under /kaggle/input copied to /tmp."""
+    if os.environ.get("DMGCD_REPO"):
+        return Path(os.environ["DMGCD_REPO"])
+    hits = sorted(glob.glob(str(input_root() / "**" / "dmgcd" / "pyproject.toml"), recursive=True))
+    if not hits:
+        raise StageBlocked(f"dmgcd code not found under {input_root()} (attach the private dataset dmgcd-code)")
+    src = Path(hits[0]).parent
+    dst = Path("/tmp/dmgcd")
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst)
+    return dst
+
+
+def input_root() -> Path:
+    """Root of the attached inputs: ``/kaggle/input`` (``DMGCD_KAGGLE_INPUT`` overrides it for local dry runs)."""
+    return Path(os.environ.get("DMGCD_KAGGLE_INPUT", "/kaggle/input"))
+
+
+def find_input_dir(marker: str, *, stage: str | None = None, search_root: Path | None = None) -> Path | None:
+    """Directory of the newest file named ``marker`` under the inputs (optionally next to a report of ``stage``)."""
+    search_root = search_root or input_root()
+    hits = sorted(glob.glob(str(search_root / "**" / marker), recursive=True))
+    if stage is not None:
+        hits = [h for h in hits if _stage_of_tree(Path(h)) == stage]
+    return Path(hits[-1]).parent if hits else None
+
+
+def _stage_of_tree(p: Path) -> str | None:
+    for parent in p.parents:
+        rep = parent / "stage_report.json"
+        if rep.is_file():
+            try:
+                return json.loads(rep.read_text(encoding="utf-8")).get("stage")
+            except (OSError, json.JSONDecodeError):
+                return None
+    return None
+
+
+def main_wrapper(name: str, body: Callable[[Stage], dict[str, Any] | None], out: Path | None = None) -> int:
+    """Run ``body(stage)``; any exception is recorded; exit code 0 for PASS, 10 FAIL, 20 BLOCKED (never 0 otherwise)."""
+    out = out or Path(os.environ.get("DMGCD_STAGE_OUT", f"/kaggle/working/{name.lower()}"))
+    try:
+        repo = find_repo()
+    except StageBlocked as exc:
+        st = Stage(name, out, Path("/tmp"))
+        st.blocked.append(str(exc))
+        st.finish()
+        return 20
+    st = Stage(name, out, repo)
+    extra = None
+    try:
+        extra = body(st)
+    except StageBlocked as exc:
+        st.log(f"BLOCKED: {exc}")
+    except Exception as exc:  # noqa: BLE001 - recorded as a failed required check
+        st.check("stage_body", False, {"exception": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()[-3000:]})
+    v = st.finish(extra)
+    return {"PASS": 0, "FAIL": 10, "BLOCKED": 20}[v]
+
+
+if __name__ == "__main__":
+    sys.exit("stage_lib is a library; run one of k00_env.py, k01_data.py, k02_folds.py, k03_pipeline.py, x00_gpu.py")

@@ -52,6 +52,7 @@ HAZARD = {"bata-explosion": "explosion", "beirut-explosion": "explosion", "congo
           "haiti-earthquake": "earthquake", "hawaii-wildfire": "wildfire", "la_palma-volcano": "volcano",
           "libya-flood": "flood", "marshall-wildfire": "wildfire", "morocco-earthquake": "earthquake",
           "noto-earthquake": "earthquake", "turkey-earthquake": "earthquake"}
+LOW_INFO_STD = 8.0  # thumbnail std (0..255) below which a pre image is treated as low-information
 NEAR_DUP_MAD = 4.0  # mean abs. difference (0..255) of 32x32 thumbnails below which an aHash collision is a near-duplicate
 TRANSFORM_TOL_PX = 0.01  # pre/post/target geotransforms must agree to 1 % of a pixel
 
@@ -126,14 +127,18 @@ def _thumb(img: np.ndarray, n: int = 32) -> np.ndarray:
 
 
 def _confirmed_near_duplicates(recs: list[dict[str, Any]], thumbs: dict[str, np.ndarray]) -> list[list[Any]]:
-    """Pairs of tiles from DIFFERENT events with equal aHash and thumbnail MAD <= NEAR_DUP_MAD (sorted)."""
+    """Pairs of tiles from DIFFERENT events with equal aHash and thumbnail MAD <= NEAR_DUP_MAD (sorted).
+
+    Near-uniform thumbnails (std < LOW_INFO_STD, e.g. mostly no-data padding or open water) carry no scene content and
+    would match each other across events without being duplicates; they are excluded here and counted separately
+    (``low_information_tiles`` in the manifest validation)."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in recs:
         groups.setdefault(r["pre_ahash"], []).append(r)
     out = []
     for g in groups.values():
         for a, b in itertools.combinations(sorted(g, key=lambda r: r["tile_id"]), 2):
-            if a["event"] != b["event"]:
+            if a["event"] != b["event"] and min(thumbs[a["tile_id"]].std(), thumbs[b["tile_id"]].std()) >= LOW_INFO_STD:
                 mad = float(np.abs(thumbs[a["tile_id"]].astype(np.int16) - thumbs[b["tile_id"]].astype(np.int16)).mean())
                 if mad <= NEAR_DUP_MAD:
                     out.append([a["tile_id"], b["tile_id"], round(mad, 3)])
@@ -240,6 +245,7 @@ def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any]
     validation = {"n_tiles": len(recs), "n_problem_tiles": len(problems), "problems": problems,
                   "geo_overlapping_event_pairs": geo_overlaps, "cross_event_ahash_collisions": cross_event_dups,
                   "cross_event_near_duplicates": _confirmed_near_duplicates(recs, thumbs), "near_duplicate_mad_threshold": NEAR_DUP_MAD,
+                  "low_information_tiles": sorted(t for t, th in thumbs.items() if th.std() < LOW_INFO_STD),
                   "within_dataset_ahash_groups": within_dups[:200], "n_within_dataset_ahash_groups": len(within_dups)}
     source = {"hf_repo": cfg_meta["hf_repo"], "hf_revision": cfg_meta["hf_revision"], "archives": cfg_meta["zips"],
               "events": list(R_CORE), "excluded_events_never_read": sorted({t.rsplit("_", 1)[0] for t in idx} - set(R_CORE)),

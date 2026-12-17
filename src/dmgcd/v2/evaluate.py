@@ -155,13 +155,13 @@ def main(argv: list[str] | None = None) -> CliResult:
     a = _parse(list(sys.argv[1:] if argv is None else argv))
     info, device = init_from_env(a.device)
     try:
+        ids = read_id_list(a.split_list)
+        policy = load_policy(a.policy)
+        check_events(policy, {event_of(i) for i in ids}, split=a.split_name)  # content lock before anything is loaded
         ck = torch.load(a.checkpoint, map_location="cpu", weights_only=False)
         model_hash = f"{ck['config_hash']}:{file_sha256(a.checkpoint)}"
         entry = None
-        ids = read_id_list(a.split_list)
         if info.main:
-            policy = load_policy(a.policy)
-            check_events(policy, {event_of(i) for i in ids}, split=a.split_name)
             entry = authorize(policy, split=a.split_name, purpose=a.purpose, phase=a.phase,
                               model_hash=model_hash, log_path=a.access_log, manifest_path=a.manifest)
         entry = all_gather_objects(entry, info)[0]

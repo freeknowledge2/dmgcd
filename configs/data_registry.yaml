@@ -280,6 +280,19 @@ entries:
         sha256_local: null
     parents: []
     notes: "ImageNet-1k: warunki ImageNet niejasne dla użycia komercyjnego wag"
+  - id: torchvision_imagenet_weights
+    kind: weights
+    license_ids: ["BSD-3-Clause"]
+    commercial_ok: unknown
+    research_ok: true
+    commercial_candidate: false
+    evidence:
+      - url: https://github.com/pytorch/vision/blob/main/LICENSE
+        quote: "DO WERYFIKACJI: BSD 3-Clause dotyczy kodu torchvision; wagi Swin_T_Weights.IMAGENET1K_V1 trenowane na ImageNet-1k"
+        retrieved: null
+        sha256_local: null
+    parents: []
+    notes: "Phase 02: enkodery Swin-T DamageFormer (M2), plik swin_t-704ceda3.pth; ImageNet-1k: warunki niejasne dla użycia komercyjnego"
   - id: changemamba_vmamba_weights
     kind: weights
     license_ids: ["UNKNOWN"]

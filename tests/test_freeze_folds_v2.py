@@ -27,7 +27,9 @@ def _repo_copy(tmp: Path, *, approve: bool, **rule_over: object) -> Path:
     shutil.copy(ROOT / "src" / "dmgcd" / "folds_v2.py", root / "src" / "dmgcd" / "folds_v2.py")
     (root / "docs" / "research_v2" / "PROTOCOL_AMENDMENTS_A1_A3.md").write_text("# test amendments\n", encoding="utf-8")
     doc = json.loads((ROOT / "configs" / "v2" / "fold_assignment_prereg.json").read_text(encoding="utf-8"))
-    assert doc["status"] == "PENDING_OWNER_APPROVAL"  # the repository copy is never pre-approved by the agent
+    doc["status"] = "PENDING_OWNER_APPROVAL"  # the test approves its own copy below (the repository copy is untouched)
+    doc["approval"] = {"approved_by": None, "approved_at": None, "core_sha256": None, "amendments_sha256": None}
+    doc.pop("approval_history", None)
     doc["rule"].update(rule_over)
     p = root / "configs" / "v2" / "fold_assignment_prereg.json"
     p.write_text(json.dumps(doc, indent=1), encoding="utf-8")

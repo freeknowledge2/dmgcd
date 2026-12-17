@@ -19,6 +19,6 @@ weights:
     license: "BSD-3-Clause (torchvision code); weights trained on ImageNet-1k (ImageNet terms: research / non-commercial)"
     training_data: "ImageNet-1k"
     contamination_vs_bright: "none known"
-    registry_id: null
+    registry_id: torchvision_imagenet_weights
     research_ok: true
     sha256_prefix: "704ceda3"   # torchvision file names carry the first 8 hex digits of the file's sha256

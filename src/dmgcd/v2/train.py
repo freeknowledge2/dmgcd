@@ -107,6 +107,11 @@ def load_config(path: Path, overrides: dict[str, Any] | None = None) -> dict[str
         cfg.update(src)
     if float(cfg["ckpt_every_min"]) > 15.0:
         raise ConfigMismatchError(f"ckpt_every_min={cfg['ckpt_every_min']} > 15 violates the project contract", context={})
+    if cfg["eval_every_steps"] is None:
+        raise ConfigMismatchError(f"eval_every_steps is not set in {path} (set by plan_steps_v2.py after X00)", context={"path": str(path)})
+    if cfg["max_steps"] is None:
+        raise ConfigMismatchError(f"max_steps is not set in {path}: campaign configs get it from tools/research_v2/plan_steps_v2.py "
+                                  "after X00 (or --set max_steps=N for a smoke run)", context={"path": str(path)})
     if int(cfg["global_batch"]) < 1:
         raise ConfigMismatchError(f"global_batch must be >= 1, got {cfg['global_batch']}", context={})
     if cfg["lr_schedule"] not in SCHEDULES:
@@ -138,8 +143,30 @@ def _check_weights_registry(cfg: dict[str, Any]) -> dict[str, Any] | None:
             pre = e.get("sha256_prefix")
             if pre and not str(cfg["encoder_weights_sha256"]).startswith(pre):
                 raise ConfigMismatchError(f"encoder_weights_sha256 does not start with the registered prefix {pre} of {name}", context={})
+            rid = e.get("registry_id")
+            if rid and rid not in cfg["sources"]:
+                raise ConfigMismatchError(f"encoder weights {name} come from registry source {rid!r}; add it to sources (provenance)",
+                                          context={"sources": cfg["sources"]})
             return {"entry": name, **e}
     raise ConfigMismatchError(f"no approved weights entry for model {cfg['model']!r} in weights_registry_v2.yaml", context={})
+
+
+def deviations_from_upstream(cfg: dict[str, Any], ddp: bool, micro: int, per_rank_batch: int) -> list[str]:
+    """Differences from the model's upstream recipe, recorded in run_manifest.json (per model)."""
+    common = ["fp16_autocast_on_cuda", "ddp_sync_bn" if ddp else "single_process", "reduced_steps_vs_upstream",
+              "deterministic_per_sample_augmentation", "primary_checkpoint_last", "constant_lr_adamw_1e-4_wd_5e-3",
+              "crop_640_flips_rot90_official_rejection_crop"]
+    if micro != per_rank_batch:
+        common.append(f"gradient_accumulation_{per_rank_batch // micro}x{micro}")
+    model = cfg["model"]
+    if model == "bright_unet":
+        return [*common, "ce_ignore_index_255 (upstream UNet CE has no ignore_index)"]
+    if model == "dual_r34_unet":
+        return [*common, "no upstream: DMGCD 2.0 baseline M1 (dual ResNet-34 timm a1_in1k, |diff| fusion, UNet decoder)",
+                "loss = B-REDUCED loss (CE ignore 255 + 0.75 Lovasz)"]
+    return [*common, "swin_t weights loaded from a sha256-pinned local IMAGENET1K_V1 file (upstream swin_t(weights=Swin_T_Weights) "
+                     "raises TypeError)", "unused swin norm/head frozen", "global batch 16 (upstream DamageFormer script: 8)",
+            "grad_checkpoint" if cfg.get("grad_checkpoint") else "no_grad_checkpoint"]
 
 
 def _filter_ids(ids: list[str], include: list[str] | None) -> list[str]:
@@ -260,10 +287,13 @@ class Trainer:
         """Rank 0 writes ``name`` atomically (free space checked); all ranks meet at a barrier."""
         if self.info.main:
             require_free_gb(self.run_dir, 0.5)
+            t0 = time.monotonic()
             atomic_torch_save(self.state(), self.run_dir / name)
+            save_s = round(time.monotonic() - t0, 3)
             if self.budget:
                 self.budget.record("checkpoint", step=self.step, samples=self.step * int(self.cfg["global_batch"]),
-                                   name=name, reason=reason, **(self.pop_stats() if reason == "periodic" else {}))
+                                   name=name, reason=reason, save_s=save_s,
+                                   bytes=(self.run_dir / name).stat().st_size, **(self.pop_stats() if reason == "periodic" else {}))
         self.info.barrier()
 
     def resume(self, path: Path, allow_change: bool = False) -> None:
@@ -543,8 +573,7 @@ def main(argv: list[str] | None = None) -> CliResult:
                 "extensions": tr.extensions, "lr_schedule": cfg["lr_schedule"],
                 "n_train_tiles": len(tr.train_ids), "n_val_tiles": len(tr.val_ids),
                 "events_train": sorted({event_of(i) for i in tr.train_ids}),
-                "deviations_from_upstream": ["fp16_autocast_on_cuda", "ce_ignore_index_255", "ddp_sync_bn" if info.enabled else "single_process",
-                                             "reduced_steps", "deterministic_per_sample_augmentation", "primary_checkpoint_last"],
+                "deviations_from_upstream": deviations_from_upstream(cfg, info.enabled, tr.micro, tr.batch),
                 "resumed_from_step": tr.step})
             tr.budget.record("session_start", step=tr.step, samples=tr.step * int(cfg["global_batch"]))
         status = tr.fit()
