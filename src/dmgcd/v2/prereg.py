@@ -1,7 +1,7 @@
 """Pre-registration of the fold draw (P02-3): owner approval and integrity checks before any draw.
 
 ``configs/v2/fold_assignment_prereg.json`` holds the algorithm (code sha256), seed, rule, admissibility criteria,
-grouping unit, dataset version and re-draw rules. The owner approves it together with the protocol amendments A1–A3
+grouping unit, dataset version and re-draw rules. The owner approves it together with the protocol amendments A1–A4
 (``tools/research_v2/approve_prereg.py``), which records ``approval.core_sha256`` (sha256 of the canonical JSON of
 everything except ``approval`` and ``status``) and ``approval.amendments_sha256``. :func:`check_approved` is called by
 the freeze tool: any edit of the rule, the seed, the fold code or the amendments after approval blocks the draw.
@@ -60,7 +60,7 @@ def check_approved(doc: dict[str, Any], *, root: Path | None = None) -> dict[str
     base = Path(root) if root else project_root()
     if doc.get("status") != "APPROVED":
         raise DataIntegrityError(f"fold pre-registration status is {doc.get('status')!r}: the owner must approve the rule and the "
-                                 "amendments A1-A3 (tools/research_v2/approve_prereg.py) before the draw", context={})
+                                 "amendments A1-A4 (tools/research_v2/approve_prereg.py) before the draw", context={})
     ap = doc.get("approval") or {}
     if not ap.get("approved_by") or not ap.get("approved_at"):
         raise DataIntegrityError("approval lacks approved_by / approved_at", context={})

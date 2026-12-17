@@ -5,7 +5,8 @@
    events are present, every R-core tile has pre/post/target, and the uncompressed R-core size fits the data budget
    (15 GB, CLAUDE.md) and the free space.
 3. ``prepare_bright_v2.py --extract``: R-core members only (R-ext never read), original GeoTIFF bytes, per-triplet
-   validation, ``DATASET_MANIFEST.json`` (sha256 of every file) and ``composition.csv``.
+   validation, ``DATASET_MANIFEST.json`` (sha256 of every file) and ``composition.csv`` (both stay on Kaggle), and
+   ``DATASET_MANIFEST_REDACTED.json`` (no label statistics; the only manifest that is downloaded, AUD-04).
 4. Integrity re-check: every file of the manifest re-hashed from disk; tile count equals the plan; zero problem tiles.
 
 Output: /kaggle/working/k01/{stage_report.json, stage_log.txt, plan/, bright_v2/} — the private notebook output is the
@@ -83,11 +84,24 @@ def body(st: Stage) -> dict[str, Any]:
     st.check("all_files_rehashed", not bad, {"n_files": len(man["files"]), "mismatch": bad[:10]})
     st.check("no_cross_event_geo_overlap", not v["geo_overlapping_event_pairs"], v["geo_overlapping_event_pairs"], required=False)
     st.check("no_cross_event_near_duplicates", not v["cross_event_near_duplicates"], v["cross_event_near_duplicates"][:20], required=False)
-    st.facts["dataset"] = {"manifest_sha256": msha, "n_tiles": man["totals"]["n_tiles"], "bytes": man["totals"]["bytes"],
-                           "events": {k: man["events"][k]["n_tiles"] for k in sorted(man["events"])},
-                           "class_px_total": {k: sum(man["events"][e]["px"][k] for e in man["events"]) for k in ("0", "1", "2", "3", "255")},
-                           "components_total": {k: sum(man["events"][e]["components"][k] for e in man["events"]) for k in ("1", "2", "3")}}
+    red = redacted_manifest(man, msha)
+    st.facts["dataset"] = {k: red[k] for k in ("manifest_sha256", "n_tiles", "bytes", "events_n_tiles")}
+    (st.out / "DATASET_MANIFEST_REDACTED.json").write_text(json.dumps(red, indent=1), encoding="utf-8")
     return {"manifest_sha256": msha, "data_dir": str(data)}
+
+
+def redacted_manifest(man: dict, msha: str) -> dict:
+    """The part of DATASET_MANIFEST.json that leaves Kaggle (AUD-04): sizes and hashes, no label statistics.
+
+    Per-tile and per-event class pixel counts and component counts (and composition.csv) stay in the Kaggle dataset,
+    where K02 needs them for the draw; downloading them locally, or reporting totals over all events, would let anyone
+    with the K02 fold lists reconstruct fold-B label statistics before stage B. This is an agreed (procedural) access
+    restriction, not a cryptographic protection: whoever controls the Kaggle account can open the full manifest.
+    """
+    return {"schema": "dmgcd.dataset_manifest_redacted/1", "manifest_sha256": msha, "n_tiles": man["totals"]["n_tiles"],
+            "bytes": man["totals"]["bytes"], "events_n_tiles": {k: man["events"][k]["n_tiles"] for k in sorted(man["events"])},
+            "n_files": len(man["files"]), "withheld": ["tiles[*].px", "tiles[*].components", "events[*].px", "events[*].components",
+                                                      "composition.csv"]}
 
 
 if __name__ == "__main__":

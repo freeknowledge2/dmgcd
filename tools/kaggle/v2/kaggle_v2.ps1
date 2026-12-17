@@ -39,6 +39,8 @@ param(
     [ValidateRange(0.25, 2.0)][double]$X00QuotaHours = 2.0,
     # Quota hours charged per wall hour on "GPU T4 x2". 2.0 (worst case) until measured with -Action X00Quota.
     [double]$BillingMultiplier = 2.0,
+    # X00Quota: minutes between the two quota reads that must agree before a measurement may replace a reservation.
+    [ValidateRange(0, 120)][int]$SettleMinutes = 10,
     [string]$CodeMessage = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -46,8 +48,9 @@ Set-StrictMode -Version 3.0
 $MinCli = [version]'2.2.5'
 $Slugs = @{ K00 = 'dmgcd-v2-k00-env'; K01 = 'dmgcd-v2-k01-data'; K02 = 'dmgcd-v2-k02-folds'; K03 = 'dmgcd-v2-k03-pipeline'; X00 = 'dmgcd-v2-x00-gpu' }
 $Previous = @{ K00 = @(); K01 = @('K00'); K02 = @('K00', 'K01'); K03 = @('K00', 'K01', 'K02'); X00 = @('K00', 'K01', 'K02', 'K03') }
-# Light artefacts only (no .tif / .pt / .pth); the sealed fold-B statistics are never downloaded.
-$FetchPattern = '(^|/)(stage_report\.json|stage_log\.txt|env\.json|plan\.json|DATASET_MANIFEST\.json|composition\.csv|prepare_report\.json|' +
+# Light artefacts only (no .tif / .pt / .pth). Label statistics never leave Kaggle (AUD-04): DATASET_MANIFEST.json and
+# composition.csv (per-tile / per-event pixel and component counts) are NOT fetched, only DATASET_MANIFEST_REDACTED.json.
+$FetchPattern = '(^|/)(stage_report\.json|stage_log\.txt|env\.json|plan\.json|DATASET_MANIFEST_REDACTED\.json|prepare_report\.json|' +
     'folds_v2_frozen\.json|fold_[TAB]\.txt|dataset_lock\.json|access_policy_frozen\.json|fold_stats_TA\.json|weights_fetch\.json|' +
     'x00_summary\.json|gpu_util\.csv|microbench_[^/]*\.json|budget_log\.jsonl|run_manifest\.json|train_summary\.json|provenance\.json|' +
     'report[^/]*\.json|per_tile_counts\.csv|eval_summary\.json|[^/]+\.yaml|logs/[^/]+\.txt)$'
@@ -88,11 +91,51 @@ function Get-Ledger {
     return @($j | ForEach-Object { $_ })   # PS 5.1 emits a JSON array as one object; the pipeline enumerates it
 }
 
+function Save-Ledger($Entries) { Write-Utf8NoBom $Ledger (ConvertTo-Json -InputObject @($Entries) -Depth 6) }
+
 function Get-X00Spent {
-    # Measured quota of a run when known (-Action X00Quota), else its full reservation (worst case).
+    # Fail-closed (AUD-05): an entry counts with its reservation until a measurement was ACCEPTED by -Action X00Quota
+    # (session finished, quota settled, same quota period, plausible delta); then measured + late billing found later.
     $sum = 0.0
-    foreach ($e in Get-Ledger) { $sum += $(if ($null -ne $e.measured_quota_h) { [double]$e.measured_quota_h } else { [double]$e.reserved_quota_h }) }
-    return $sum
+    foreach ($e in Get-Ledger) {
+        if ($e.state -eq 'measured') { $sum += [double]$e.measured_quota_h + [double]$e.late_billing_h }
+        else { $sum += [double]$e.reserved_quota_h }
+    }
+    return [math]::Round($sum, 3)
+}
+
+function Get-KernelState([string]$Name) {
+    # none (no such kernel / never pushed), active (queued or running), terminal (complete, error, cancelled), unknown.
+    $r = Invoke-Native -Exe 'kaggle' -NArgs @('kernels', 'status', "$Owner/$($Slugs[$Name])") -Capture -AllowFail
+    if ($r.code -ne 0) { return $(if ($r.out -match '(?i)404|not found') { 'none' } else { 'unknown' }) }
+    if ($r.out -match '(?i)complete|error|cancel') { return 'terminal' }
+    if ($r.out -match '(?i)running|queued|new') { return 'active' }
+    return 'unknown'
+}
+
+function ConvertTo-Utc($Value) {
+    # PowerShell 7 turns ISO strings in JSON into [datetime]; 5.1 keeps strings.
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    return [datetimeoffset]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Update-LateBilling($Quota) {
+    # Quota that appears after an accepted X00 measurement (delayed billing) is added to that run, never dropped.
+    $entries = @(Get-Ledger)
+    if ($entries.Count -eq 0) { return }
+    $e = $entries[-1]
+    if ($e.state -ne 'measured') { return }
+    if ([string]$Quota.refresh_at -ne [string]$e.quota_after.refresh_at) {
+        Write-Warning "quota period renewed since the X00 measurement ($($e.quota_after.refresh_at) -> $($Quota.refresh_at)): late billing cannot be checked"
+        return
+    }
+    $extra = [math]::Round([double]$Quota.used_h - [double]$e.quota_after.used_h, 3)
+    if ($extra -gt 0.005) {
+        $e.late_billing_h = [math]::Round([double]$e.late_billing_h + $extra, 3)
+        $e.quota_after.used_h = [double]$Quota.used_h
+        Save-Ledger $entries
+        Write-Warning "GPU quota grew by $extra h after the accepted X00 measurement; added to that run (late billing or other GPU use)"
+    }
 }
 
 function Get-StageDir([string]$Name) {
@@ -109,11 +152,27 @@ function Get-Report([string]$Name) {
 }
 
 function Assert-Gate([string]$Name) {
+    # AUD-08: the downloaded report must be newer than our last push of that stage (no stale PASS from an earlier
+    # version), carry a run id, and name as its predecessors exactly the reports held locally (one chain).
     foreach ($p in $Previous[$Name]) {
         $r = Get-Report $p
         if (-not $r) { throw "GATE: no downloaded report for $p (run -Action Fetch -Stage $p first)" }
+        if ($r.schema -ne 'dmgcd.kaggle_stage_report/2' -or -not $r.run_id) { throw "GATE: $p report has schema $($r.schema) / no run_id; re-run $p with the current code" }
         if ($r.verdict -ne 'PASS') { throw "GATE: $p verdict is $($r.verdict); $Name may start only after $p PASS" }
-        Write-Host "GATE: $p PASS (finished $($r.finished))" -ForegroundColor Green
+        $pf = Join-Path (Get-StageDir $p) 'push.json'
+        if (-not (Test-Path $pf)) { throw "GATE: no push record $pf for $p; cannot tell whether the report belongs to the latest push" }
+        $pushed = ConvertTo-Utc ((Get-Content -Raw -Encoding UTF8 $pf | ConvertFrom-Json).pushed_utc)
+        $fin = ConvertTo-Utc $r.finished
+        if ($fin -le $pushed) { throw "GATE: $p report finished $fin (UTC), before the last push ${pushed}: stale report (Wait, then Fetch again)" }
+        if ($r.facts -and $r.facts.PSObject.Properties['previous_stages']) {
+            foreach ($q in $r.facts.previous_stages.PSObject.Properties) {
+                $loc = Get-Report $q.Name
+                if (-not $loc -or $loc.run_id -ne $q.Value.run_id) {
+                    throw "GATE: $p was made from $($q.Name) run $($q.Value.run_id), local $($q.Name) report is run $(if ($loc) { $loc.run_id }): different chains"
+                }
+            }
+        }
+        Write-Host "GATE: $p PASS (run $($r.run_id), finished $fin UTC, after push $pushed UTC)" -ForegroundColor Green
     }
 }
 
@@ -185,12 +244,16 @@ switch ($Action) {
         $isGpu = $Stage -eq 'X00'
         if (($meta.enable_gpu -eq 'true') -ne $isGpu) { throw "$Stage metadata enable_gpu=$($meta.enable_gpu) is wrong for this stage" }
         $pushArgs = @('kernels', 'push', '-p', $kdir)
+        $entries = $null
         if ($isGpu) {
             if ($BillingMultiplier -lt 1.0) { throw "BillingMultiplier $BillingMultiplier < 1 is not plausible for two GPUs" }
+            $ks = Get-KernelState 'X00'
+            if ($ks -eq 'active' -or $ks -eq 'unknown') { throw "X00 kernel state is '$ks': no second X00 while one may still run or bill" }
+            $q = Get-GpuQuota
+            Update-LateBilling $q
             $spent = Get-X00Spent
             $allow = [math]::Round($X00QuotaHours - $spent, 3)
             if ($allow -lt 0.25) { throw "X00 budget exhausted: $spent of $X00QuotaHours quota-h already used or reserved (ledger $Ledger)" }
-            $q = Get-GpuQuota
             if ($q.remaining_h -lt $allow) { throw "only $($q.remaining_h) h GPU quota left < X00 allowance $allow h" }
             Write-Utf8NoBom (Join-Path (Get-StageDir 'X00') 'quota_before.json') ($q | ConvertTo-Json)
             $timeout = [int][math]::Floor($allow * 3600 / $BillingMultiplier)
@@ -198,13 +261,20 @@ switch ($Action) {
             Invoke-Native -Exe 'py' -NArgs @('-3', (Join-Path $Repo 'tools\kaggle\v2\make_kernels_v2.py'), '--owner', $Owner, '--out',
                 (Join-Path $StageRoot 'kernels'), '--only', 'X00', '--x00-wall-s', "$timeout") | Out-Null
             $pushArgs += @('-t', "$timeout", '--accelerator', 'NvidiaTeslaT4')
-            $entries = @(Get-Ledger) + @([pscustomobject]@{ pushed_utc = (Get-Date).ToUniversalTime().ToString('o'); timeout_s = $timeout
-                    billing_multiplier = $BillingMultiplier; reserved_quota_h = [math]::Round($timeout * $BillingMultiplier / 3600, 3)
-                    measured_quota_h = $null; quota_used_before_h = $q.used_h })
-            Write-Utf8NoBom $Ledger (ConvertTo-Json -InputObject $entries -Depth 4)
+            # the reservation is written BEFORE the push: a push that fails or whose outcome is unknown stays reserved
+            $entries = @(Get-Ledger) + @([pscustomobject]@{ id = [guid]::NewGuid().ToString('N'); pushed_utc = (Get-Date).ToUniversalTime().ToString('o')
+                    timeout_s = $timeout; billing_multiplier = $BillingMultiplier; reserved_quota_h = [math]::Round($timeout * $BillingMultiplier / 3600, 3)
+                    state = 'reserved'; push = 'pending'; measured_quota_h = $null; late_billing_h = 0.0
+                    quota_before = [pscustomobject]@{ used_h = $q.used_h; refresh_at = [string]$q.refresh_at; taken_at = $q.taken_at }; quota_after = $null })
+            Save-Ledger $entries
             Write-Host "X00: hard timeout $timeout s = allowance $allow of $X00QuotaHours quota-h / billing x$BillingMultiplier (ledger $Ledger)" -ForegroundColor Yellow
         }
-        Invoke-Kaggle -KArgs $pushArgs
+        try { Invoke-Kaggle -KArgs $pushArgs }
+        catch {
+            if ($entries) { $entries[-1].push = 'failed_or_unknown'; Save-Ledger $entries }
+            throw
+        }
+        if ($entries) { $entries[-1].push = 'pushed'; Save-Ledger $entries }
         Write-Utf8NoBom (Join-Path (Get-StageDir $Stage) 'push.json') (@{ stage = $Stage; pushed_utc = (Get-Date).ToUniversalTime().ToString('o')
                 args = ($pushArgs -join ' ') } | ConvertTo-Json)
     }
@@ -231,25 +301,50 @@ switch ($Action) {
     }
     'Quota' { Get-GpuQuota | Format-List }
     'X00Quota' {
+        # AUD-05 (fail-closed; a mechanism awaiting validation on the real environment): the measurement replaces the
+        # reservation of the NEWEST X00 entry only if the session is finished, two quota reads $SettleMinutes apart agree,
+        # the quota period did not renew, the delta is >= 0 and >= the script's own wall time, and the entry was not
+        # measured before. Otherwise the reservation stays (raised if the delta is larger). Delta above the reservation
+        # is always counted (other GPU use in the same window is charged to X00).
         $d = Get-StageDir 'X00'
-        $before = Get-Content -Raw -Encoding UTF8 (Join-Path $d 'quota_before.json') | ConvertFrom-Json
-        $after = Get-GpuQuota
-        Write-Utf8NoBom (Join-Path $d 'quota_after.json') ($after | ConvertTo-Json)
-        $r = Get-Report 'X00'
-        $used = [math]::Round($after.used_h - $before.used_h, 3)
-        $wall = if ($r) { [double]$r.elapsed_s / 3600 } else { $null }
-        $res = [ordered]@{ quota_used_h = $used; x00_budget_h = $X00QuotaHours; within_budget = ($used -le $X00QuotaHours)
-            script_wall_h = $wall; billing_multiplier_upper_estimate = $(if ($wall) { [math]::Round($used / $wall, 2) } else { $null })
-            note = 'quota_used_h includes container start-up and setup; the multiplier is an upper estimate (script_wall_h excludes start-up)' }
-        Write-Utf8NoBom (Join-Path $d 'quota_measurement.json') ($res | ConvertTo-Json)
         $entries = @(Get-Ledger)
-        if ($entries.Count -gt 0) {
-            $entries[-1].measured_quota_h = $used   # replaces the reservation of the latest push in the cumulative total
-            Write-Utf8NoBom $Ledger (ConvertTo-Json -InputObject $entries -Depth 4)
+        if ($entries.Count -eq 0) { throw "no X00 push in the ledger $Ledger" }
+        $e = $entries[-1]
+        if ($e.state -eq 'measured') { throw "X00 run $($e.id) was already measured ($($e.measured_quota_h) h); measuring again would double count" }
+        $reasons = @()
+        $ks = Get-KernelState 'X00'
+        if ($ks -ne 'terminal' -and -not ($ks -eq 'none' -and $e.push -ne 'pushed')) { $reasons += "X00 session state '$ks' is not finished" }
+        $r = Get-Report 'X00'
+        $fresh = $r -and ((ConvertTo-Utc $r.finished) -gt (ConvertTo-Utc $e.pushed_utc))
+        $wall = if ($fresh) { [double]$r.elapsed_s / 3600 } else { $null }
+        if (-not $fresh -and $e.push -eq 'pushed') { $reasons += 'no X00 report newer than the push (run -Action Fetch -Stage X00)' }
+        $q1 = Get-GpuQuota
+        if ($SettleMinutes -gt 0) { Write-Host "waiting $SettleMinutes min for the quota to settle ..."; Start-Sleep -Seconds ($SettleMinutes * 60) }
+        $q2 = Get-GpuQuota
+        if ([double]$q1.used_h -ne [double]$q2.used_h) { $reasons += "quota still changing ($($q1.used_h) -> $($q2.used_h) h)" }
+        if ([string]$q1.refresh_at -ne [string]$e.quota_before.refresh_at -or [string]$q2.refresh_at -ne [string]$e.quota_before.refresh_at) {
+            $reasons += "quota period renewed since the push ($($e.quota_before.refresh_at) -> $($q2.refresh_at)): delta not computable"
         }
+        $delta = [math]::Round([double]$q2.used_h - [double]$e.quota_before.used_h, 3)
+        if ($delta -lt 0) { $reasons += "negative quota delta $delta h" }
+        if ($null -ne $wall -and $delta -lt 0.9 * $wall) { $reasons += "delta $delta h < script wall time $([math]::Round($wall, 3)) h: billing not yet visible" }
+        $accepted = $reasons.Count -eq 0
+        if ($accepted) {
+            $e.state = 'measured'; $e.measured_quota_h = $delta
+            $e.quota_after = [pscustomobject]@{ used_h = $q2.used_h; refresh_at = [string]$q2.refresh_at; taken_at = $q2.taken_at }
+        } elseif ($delta -gt [double]$e.reserved_quota_h) { $e.reserved_quota_h = $delta }
+        $over = $delta -gt [double]$e.reserved_quota_h + 0.05
+        Save-Ledger $entries
+        $res = [ordered]@{ run = $e.id; accepted = $accepted; reasons = $reasons; quota_delta_h = $delta; reserved_quota_h = $e.reserved_quota_h
+            exceeds_reservation = $over; kernel_state = $ks; script_wall_h = $wall
+            billing_multiplier_upper_estimate = $(if ($wall) { [math]::Round($delta / $wall, 2) } else { $null })
+            note = 'quota delta includes container start-up; the multiplier is an upper estimate and is NOT applied automatically' }
+        Write-Utf8NoBom (Join-Path $d "quota_measurement_$($e.id).json") ($res | ConvertTo-Json)
         $res | Format-List
-        Write-Host "X00 cumulative spend (ledger): $(Get-X00Spent) of $X00QuotaHours quota-h"
-        if ((Get-X00Spent) -gt $X00QuotaHours) { Write-Warning "X00 cumulative spend exceeds the budget $X00QuotaHours h" }
+        $total = Get-X00Spent
+        Write-Host "X00 cumulative spend (ledger, fail-closed): $total of $X00QuotaHours quota-h"
+        if ($total -gt $X00QuotaHours) { Write-Warning "X00 cumulative spend $total h exceeds the budget $X00QuotaHours h: no further X00 push" }
+        if (-not $accepted) { Write-Warning "measurement NOT accepted, reservation kept: $($reasons -join '; ')"; exit 3 }
     }
     'FreezeCommit' {
         # Once, after K02 PASS: the frozen folds become part of the code. K02 then refuses any further draw and K03 / X00

@@ -32,6 +32,24 @@ def _copy_repo(dst: Path) -> Path:
     return code
 
 
+def _planner_contract(summary_path: Path, code: Path) -> dict:
+    """AUD-01 end to end: the x00_summary.json the X00 script actually wrote is accepted by the planner's own function
+    (tools/research_v2/plan_steps_v2.plan). A ConfigMismatchError (CPU numbers too small for a plan) still proves the
+    contract; a schema error or a missing key does not."""
+    sys.path[:0] = [str(code / "tools" / "research_v2"), str(code / "src")]
+    from plan_steps_v2 import plan
+
+    from dmgcd.errors import ConfigMismatchError
+
+    try:
+        res = plan(json.loads(summary_path.read_text(encoding="utf-8")), {}, 3.5, 2.0)
+        return {"verdict": "PASS", "plan": {m: v["max_steps"] for m, v in res["models"].items()}, "train_h_equal_G": res["train_h_equal_G"]}
+    except ConfigMismatchError as exc:
+        return {"verdict": "PASS", "plan": None, "infeasible_on_cpu_numbers": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - any other failure is a broken producer-consumer contract
+        return {"verdict": "FAIL", "error": f"{type(exc).__name__}: {exc}"}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--work", type=Path, default=Path("/tmp/dmgcd_dryrun"))
@@ -67,8 +85,10 @@ def main() -> int:
     reg.write_text(reg.read_text(encoding="utf-8").replace('sha256_prefix: "704ceda3"', "sha256_prefix: null"), encoding="utf-8")
     k00 = inp / "k00-out" / "k00"
     k00.mkdir(parents=True)
-    (k00 / "stage_report.json").write_text(json.dumps({"stage": "K00", "verdict": "PASS", "finished": "dry-run",
-                                                       "note": "DRY-RUN stand-in: K00 needs the internet and was not executed"}))
+    (k00 / "stage_report.json").write_text(json.dumps({
+        "schema": "dmgcd.kaggle_stage_report/2", "stage": "K00", "verdict": "PASS", "run_id": "dryrun-k00-stand-in",
+        "finished": "2000-01-01T00:00:00.000+00:00", "facts": {}, "code": {},
+        "note": "DRY-RUN stand-in: K00 needs the internet and was not executed"}))
     import timm
     from torchvision.models import swin_t
 
@@ -118,10 +138,14 @@ def main() -> int:
         if name == "K03" and (inp / "k03-out" / "k03").is_dir():
             # the dry-run weights live outside the K03 output; mirror Kaggle, where X00 finds them next to K03's report
             shutil.copytree(wdir, inp / "k03-out" / "k03" / "weights", dirs_exist_ok=True)
+    if "X00" in verdicts:
+        verdicts["X00_summary_to_planner"] = _planner_contract(a.work / "x00" / "x00_summary.json", code)
+        print("X00_summary_to_planner", json.dumps(verdicts["X00_summary_to_planner"]), flush=True)
     (a.work / "dryrun_summary.json").write_text(json.dumps(verdicts, indent=1))
     ok = all(verdicts[s]["verdict"] == "PASS" for s in ("K01", "K02", "K02_redraw_refused", "K03"))
     if "X00" in verdicts:
         ok = ok and set(verdicts["X00"]["failed_required"]) <= {"gpu_t4x2_present", "precision_lock", "precision_lock_fp16"}
+        ok = ok and verdicts["X00_summary_to_planner"]["verdict"] == "PASS"
     return 0 if ok else 1
 
 

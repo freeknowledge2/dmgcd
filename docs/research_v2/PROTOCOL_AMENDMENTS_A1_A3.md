@@ -1,8 +1,8 @@
-# Poprawki protokołu DMGCD 2.0: A1–A3 oraz kryteria selekcji kampanii I (P02-1, P02-9)
+# Poprawki protokołu DMGCD 2.0: A1–A4 oraz kryteria selekcji kampanii I (P02-1, P02-9)
 
 Status: **PENDING_OWNER_APPROVAL**. Dokument dotyczy `RESEARCH_PROTOCOL_2.0_DRAFT.md` (Phase 01) i `EXPLORATORY_CONFIRMATORY_PROTOCOL.md` (Phase 01B). Zatwierdzenie i zamrożenie wykonuje właściciel poleceniem `python tools/research_v2/approve_prereg.py --approver "<imię>"`. Polecenie zapisuje sha256 tego pliku i reguły foldów w `configs/v2/fold_assignment_prereg.json`. Bez tego zatwierdzenia losowanie foldów (K02) jest technicznie zablokowane. Każda późniejsza zmiana tego pliku blokuje je ponownie (sprawdza to `dmgcd.v2.prereg.check_approved` i test `tests/test_freeze_folds_v2.py`).
 
-**Uwaga dotycząca H1.** A1 i A2 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A3 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
+**Uwaga dotycząca H1.** A1, A2 i A4 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A4 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
 
 ## A1. Kryterium STOP K4
 
@@ -17,10 +17,10 @@ Status: **PENDING_OWNER_APPROVAL**. Dokument dotyczy `RESEARCH_PROTOCOL_2.0_DRAF
 | Id | Warunek (mierzalny) | Skutek |
 |---|---|---|
 | K4-E (eksploracja) | Etap A nie wyłonił decyzji selekcyjnej (≤ 2 kandydatów spełniających R1–R4 albo jawne „brak kandydata”) po zakończeniu kampanii II **albo** po zużyciu 60 h kwoty GPU w etapie A, zależnie od tego, co nastąpi wcześniej. Kwotę liczy się z różnic `kaggle quota` przed i po każdej sesji, a pomocniczo z `budget_log.jsonl`. | stop toru architektur, raport eksploracyjny; etap B się nie odbywa |
-| K4-C (konfirmacja) | H1 nie ma wyniku z mapy §4.1 (INCONCLUSIVE jest wynikiem końcowym i rozstrzyga) po 2 kampaniach etapu B **albo** po 10 tygodniach kalendarzowych od daty rejestracji etapu B (`stage_B_registration.json`). | stop i raport; brak kolejnych prób H1 na foldzie B |
-| K4-T (całość) | Ponad 4 kampanie łącznie albo ponad 18 tygodni kalendarzowych od startu X01. | stop programu 2.0 i raport końcowy |
+| K4-C (konfirmacja) | Etap B nie może się zacząć bez `stage_B_registration.json` zatwierdzonego przez właściciela, który wpisuje **przed pierwszym treningiem etapu B** skończony budżet konfirmacji: liczbę seedów n z empirycznej analizy mocy (na wariancji zmierzonej w etapie A), sprzęt (np. Kaggle 2×T4 albo wynajęte A100/H100), twardy limit kwoty lub GPU-h oraz datę końcową. K4-C jest spełnione, gdy H1 nie ma wyniku z mapy §4.1 (INCONCLUSIVE jest wynikiem końcowym i rozstrzyga) po wyczerpaniu tego limitu **albo** po dacie końcowej. | stop i raport; brak kolejnych prób H1 na foldzie B |
+| K4-T (całość) | Program 2.0 to dokładnie: etap A w limicie K4-E (≤ 2 kampanie i ≤ 60 h kwoty) oraz co najwyżej jeden etap B w limicie zarejestrowanym w K4-C. Każda praca poza tymi limitami wymaga nowej, osobno zatwierdzonej poprawki protokołu i nie jest kontynuacją programu. | stop programu 2.0 i raport końcowy |
 
-**Wykonalność** (ESTIMATED, Phase 01B §5). Etap B potrzebuje 84–112 h kwoty (12–16 par seedów po ok. 7 h). Kaggle daje 30 h kwoty tygodniowo, więc minimum to 3–4 tygodnie. 10 tygodni zostawia zapas na nieudane sesje i przerwy. Kryteria eksploracyjne (K4-E) są oddzielone od konfirmacyjnych (K4-C). Żaden próg H1 nie maleje.
+**Wykonalność.** Wstępny szacunek kosztu etapu B (ESTIMATED, Phase 01B §5: 84–112 h kwoty Kaggle przy 12–16 parach seedów) przekracza limit dwóch kampanii eksploracyjnych, dlatego budżet konfirmacji **nie** jest wyznaczany z liczby kampanii. Ustala go osobno właściciel w rejestracji etapu B, na podstawie analizy mocy z danych etapu A, i może on obejmować sprzęt spoza Kaggle. Program nie ma otwartego końca: limit etapu A jest twardy (2 kampanie albo 60 h kwoty, co nastąpi wcześniej), a limit etapu B jest skończony i zapisany przed jego startem. Żaden próg H1 nie maleje.
 
 ## A2. Dane w eksploracji i w konfirmacji H1, moment zamrożenia i odblokowania foldu B
 
@@ -53,8 +53,14 @@ Status: **PENDING_OWNER_APPROVAL**. Dokument dotyczy `RESEARCH_PROTOCOL_2.0_DRAF
    - działa faza `confirmation_B`.
 
    Każdy model ma jeden odczyt (`max_reads_per_model: 1`). Po decyzji `close_purpose` zamyka cel, także przy INCONCLUSIVE.
+
+   **Co jest wymuszone technicznie, a co proceduralnie.** Kod (`dmgcd.v2.access.authorize`) wymusza tylko trzy rzeczy: przypięty `manifest_sha256` foldu B w polityce, fazę `confirmation_B` i limit odczytów. Faza jest argumentem wiersza poleceń, więc dwa pierwsze warunki (zatwierdzona rejestracja, zakończone runy) są **proceduralne**: pilnuje ich właściciel, a ich spełnienie dokumentują pliki rejestracji, `final_eval.json` runów i dziennik dostępu. To jest umowna blokada dostępu, a nie zabezpieczenie kryptograficzne.
+5a. **Izolacja informacji o foldzie B przed etapem B.** Statystyki etykiet (liczby pikseli klas i komponentów per kafel i per zdarzenie: pełny `DATASET_MANIFEST.json`, `composition.csv`, `sealed/fold_B_stats.json`) pozostają wyłącznie w prywatnym wyjściu notatnika Kaggle, gdzie K02 potrzebuje ich do losowania. Lokalnie pobiera się tylko `DATASET_MANIFEST_REDACTED.json` (rozmiary, liczby kafli, sha256) oraz statystyki T i A. Raport K01 nie podaje sum po wszystkich zdarzeniach, bo suma minus statystyki T i A dawałaby statystyki B. Wiadomo jedynie to, co wynika z publicznej reguły losowania (każde zdarzenie B ma co najmniej K = 50 komponentów). Rola trenera i ewaluatora w etapie A nie otwiera pełnego manifestu; to także jest reguła proceduralna.
 6. **Holdout zewnętrzny.** Nigdy nie służy do selekcji. Odczytuje się go jednorazowo po rozstrzygnięciu H1 na foldzie B (H4), dopiero po wpisaniu sha256 manifestu holdoutu do polityki. Bez holdoutu wynik etapu B nosi nazwę „potwierdzenie wewnątrz BRIGHT”. LA 2025 jest ewaluacją eksponowaną w benchmarku (N5), a nie niezależnym holdoutem.
 7. **Ograniczenie niezależności** (zapisywane w każdym raporcie). Wszystkie 11 zdarzeń R-core było używanych w rozwoju DMGCD 1.x i w opublikowanym benchmarku BRIGHT. Fold B nie jest więc niezależny od historii 1.0, a wynik na nim jest dowodem wewnętrznym.
+8. **Dwa rodzaje dowodu, nazywane osobno w każdym raporcie.**
+   - **Dowód wewnętrzny:** wynik H1 na foldzie B (zdarzenia BRIGHT znane z historii 1.x, izolowane proceduralnie). Nazwa w raportach: „potwierdzenie wewnątrz BRIGHT”.
+   - **Niezależny holdout:** dane spoza BRIGHT, nieużywane w żadnej fazie 1.x ani 2.0, odczytane jednorazowo (H4). Tylko ten wynik może być nazwany niezależnym potwierdzeniem. Do czasu jego istnienia żaden raport nie używa słowa „niezależny” wobec foldu B.
 
 ## A3. Protokół porównania B-REDUCED, M1 i M2
 
@@ -69,17 +75,23 @@ oraz §5:
 **Proponowane brzmienie:**
 
 1. **Komparator H1** (zmiana definicji, wymaga zgody). „Najlepszy B0” zastępuje B-REDUCED, czyli oficjalny przepis UNet BRIGHT (od zera, CE + 0,75 Lovász, AdamW 1e-4, wd 5e-3, crop 640, flips + rot90) trenowany w tym samym reżimie obliczeń co kandydat. B-REDUCED **nie jest reprodukcją** opublikowanego modelu BRIGHT: ma znacznie mniej kroków i trenuje tylko na zdarzeniach R-core foldu T. Nie wolno go tak nazywać ani porównywać z liczbami z artykułu jako z „naszą reprodukcją”.
+   - **Znaczenie wygranej.** Pozytywny wynik H1 oznacza wyłącznie: kandydat jest lepszy od B-REDUCED przy równych obliczeniach (reżim A), na tych danych i w tym budżecie. Nie oznacza wyniku state of the art ani przewagi nad opublikowanym modelem BRIGHT; raporty nie mogą tak tego formułować.
+   - **Późniejsze porównanie z pełnym baseline'em BRIGHT** (opublikowane wagi albo pełna reprodukcja przepisu) pozostaje możliwe jako osobna analiza po osobnej decyzji właściciela (wymaga m.in. odblokowania E1, zob. A4). Nie zmienia ono H1 ani jej wyniku.
+   - Zgoda na kierunek tej zmiany nie jest formalną prerejestracją; formalnie wiąże dopiero zatwierdzenie tego pliku przez `approve_prereg.py`.
 2. **Parametry identyczne dla wszystkich ramion:**
    - dane: fold T / fold A z tego samego `dataset_lock.json`;
    - augmentacje: oficjalny crop 640 z odrzucaniem, flips + rot90, ten sam strumień per próbka;
    - batch globalny 16, AdamW lr 1e-4 stały, wd 5e-3, waga Lovásza 0,75, brak clippingu;
    - FP16 autocast + GradScaler, SyncBN pod DDP;
    - seedy, last.pt, metryka eF1-DD (K = 50);
-   - kadencja ewaluacji: ta sama liczba kroków między ewaluacjami we wszystkich ramionach, więc istnieją punkty porównania przy równej liczbie kroków.
+   - ewaluacje monitorujące: ta sama liczba k ewaluacji w każdym ramieniu, w tych samych ułamkach wspólnego czasu treningu G (kadencja ramienia C_m = ceil(N_m / k)), więc punkty porównania są punktami równych obliczeń; ostatnia z nich to ewaluacja last.pt (`final_eval.json`: sha256 checkpointu, krok, split, pełne metryki). k ∈ {4, 3, 2, 1} jest największą liczbą, przy której ewaluacje pełnego foldu A zajmują ≤ 20 % runu (`dmgcd.v2.x00_schema`).
 
-   Parametry zależne od architektury: model, plik wag enkodera (z sha256), dodatkowa strata lokalizacji DamageFormer (jak upstream), mikro-batch i gradient checkpointing (tylko gdy X00 pokaże, że batch 8 na kartę nie mieści się w T4; nie zmienia to matematyki kroku poza statystykami BN). Pełna lista: `configs/v2/campaign1/X0?_*.yaml` oraz `deviations_from_upstream` w `run_manifest.json`.
+   Parametry zależne od architektury: model, plik wag enkodera (z sha256), dodatkowa strata lokalizacji DamageFormer (jak upstream), mikro-batch i gradient checkpointing (tylko gdy X00 pokaże, że batch 8 na kartę nie mieści się w T4). Pełna lista: `configs/v2/campaign1/X0?_*.yaml` oraz `deviations_from_upstream` w `run_manifest.json`.
+
+   **Akumulacja gradientu i DDP zmieniają więcej niż statystyki BN** (sprostowanie wcześniejszego zdania, AUD-10). Gradient kroku to średnia gradientów strat liczonych osobno na każdym mikro-batchu (i na każdej karcie pod DDP), a nie gradient straty całego batcha 16. CE jest średnią po ważnych pikselach (≠ 255) danego mikro-batcha, więc mikro-batch z wieloma ignorowanymi pikselami waży więcej na piksel. Lovász-softmax (`per_image=False`) jest nieliniową funkcją posortowanych błędów całego mikro-batcha, więc jego średnia po mikro-batchach to inna funkcja niż Lovász batcha globalnego. To samo dotyczy pomocniczej straty lokalizacji DamageFormer. Test `test_accumulated_micro_batch_loss_differs_from_global_batch_loss` pokazuje różnice na danych syntetycznych (CE przy nierównej liczbie ignorowanych pikseli: 1,697 vs 1,650; Lovász: 0,495 vs 0,400). Skutki: (a) ramię z mniejszym mikro-batchem optymalizuje nieco inną stratę niż ramię z mikro-batchem 8; (b) DDP 2×8 już różni się od jednokartowego batcha 16 upstreamu. Różnica jest raportowana jako odchylenie (`deviations_from_upstream`), a mikro-batch każdego ramienia jest zamrażany z X00. Przepisanie strat na wersje równoważne globalnemu batchowi nie jest planowane.
 3. **Reżimy:**
-   - **A, równe obliczenia** (reżim główny kampanii I i H1). Każde ramię dostaje ten sam budżet G godzin treningu na 2×T4. N_m = floor(G · 3600 · s_m / 16), gdzie s_m to przepustowość end-to-end (globalne próbki/s w stanie ustalonym, z loaderem, DDP 2×T4) zmierzona w X00. Ewaluacje, checkpointy i start sesji mają dla wszystkich ramion tę samą politykę i są raportowane osobno.
+   - **A, równe obliczenia** (reżim główny kampanii I i H1). Każde ramię dostaje ten sam budżet G godzin treningu na 2×T4. N_m = floor(G · 3600 · s_m / 16), gdzie s_m = 0,95 × najwolniejsze okno ustalone (globalne próbki/s z loaderem, DDP 2×T4, bez okna rozgrzewki po każdym starcie sesji) zmierzone w X00. G to największa wartość, przy której przewidywany koszt każdego ramienia (start kontenera i procesu, trening, k ewaluacji pełnego foldu A przeskalowanych z podzbioru z marginesem 1,25, checkpointy) mieści się w kwocie runu przy mnożniku rozliczenia; brak któregokolwiek pomiaru blokuje plan, nigdy nie jest traktowany jako zero. Ewaluacje, checkpointy i start sesji mają dla wszystkich ramion tę samą politykę i są raportowane osobno.
+   - **Run niekompletny.** Run zakończony przed `max_steps` (limit czasu, przerwanie) ma `completed_planned_budget: false`, nie ma `final_eval.json` i nie jest przedstawiany jako porównanie przy równych obliczeniach. Liczniki runu rozdzielają próby kroku, udane aktualizacje optymalizatora, kroki pominięte z powodu niefinitywnej straty i aktualizacje pominięte przez przepełnienie AMP oraz faktyczną ekspozycję na dane.
    - **B, równa liczba kroków optymalizatora.** Raport opisowy przy wspólnych krokach z krzywych uczenia, do N najwolniejszego modelu.
    - **C, równa ekspozycja na dane** (próbki × crop). Przy identycznym batchu i cropie pokrywa się z B; raportowane razem.
    - **D, najlepszy osiągalny.** Nieużywany w kampanii I.
@@ -87,6 +99,25 @@ oraz §5:
    - Nie przedstawia się wyniku modelu trenowanego znacznie dłużej jako dowodu wyższości architektury nad krócej trenowanym baseline'em.
    - Wydłużenie (X05) dotyczy zawsze baseline'u i kandydata o ten sam budżet i jest raportowane jako „dłuższy trening obu ramion”.
    - Porównania między reżimami nie łączy się w jedną liczbę.
+
+## A4. E1 poza kampanią I (decyzja właściciela z 2026-12-17)
+
+**Obecne brzmienie** (dosłownie):
+
+- `OWNER_DECISIONS_RECORD.md` (Phase 01), D12: „ZASADNICZO ZATWIERDZONE: E1 priorytetem, przygotowanie w osobnym wątku”;
+- `E1_READINESS_REPORT.md` (Phase 01) §2: „Wynik E1 jest diagnostyczny, nie zmienia STOP_I3 i jest warunkiem wejścia do kampanii 1 (D12).”;
+- `BASELINE_COMPARISON_PROTOCOL.md` (Phase 01B): kotwica „B-REF-local (E1)”, oficjalne wagi UNet ewaluowane naszym kodem na oficjalnym splicie.
+
+**Proponowane brzmienie:**
+
+1. E1 pozostaje BLOCKED. `allow_restricted_eval` nie jest ustawiane; wpis `bright_official_weights` (`research_ok: restricted`) nie jest używany w żadnym runie kampanii I.
+2. E1 **nie jest** warunkiem wejścia do kampanii I. Zdanie z E1_READINESS_REPORT §2 przestaje obowiązywać dla programu 2.0.
+3. Kotwica B-REF-local (E1) jest w kampanii I niedostępna. Raporty kampanii I zawierają zdanie: „Brak kotwicy opublikowanych wag BRIGHT (E1 zablokowane decyzją właściciela); B-REDUCED nie jest reprodukcją opublikowanego modelu.”
+4. Kampania I używa wyłącznie zatwierdzonych danych R-core i dozwolonych foldów (T do treningu, A do selekcji).
+5. Bez zmian: H1 i jej kryteria (E1 / R0 nie był komparatorem H1; „B0” w Phase 01 oznacza przepisy trenowane, nie opublikowane wagi), H3, kryteria kwalifikacji H1, końcowa niezależna ewaluacja (fold B, holdout) i protokół 1.1 §4a dla programu 1.x (nie jest zmieniany).
+6. Odblokowanie E1 wymaga osobnej decyzji właściciela i osobnej poprawki.
+
+**Konsekwencja.** Wyniki kampanii I nie mają odniesienia do skali opublikowanego modelu na naszym kodzie. Porównania kandydat vs baseline (reżim A) nie zależą od E1.
 
 ## P02-9. Kryteria selekcji kampanii I (zarejestrowane przed pierwszym treningiem jakościowym)
 
@@ -103,9 +134,14 @@ oraz §5:
    - wybór po jednym najwyższym mIoU;
    - wybór po metrykach foldu B, ood_ext lub holdoutu;
    - zmiana kryteriów po zobaczeniu wyników.
-4. **Po kampanii I** (1 seed na ramię) powstaje wyłącznie ranking opisowy (etykieta `EXPLORATORY – no confirmatory claim`). Kandydat do X04 (drugi seed) to ten z wyższym Δ eF1-DD, pod warunkiem że jego estymaty punktowe F1_loc i FPR intact → DD nie są gorsze od B-REDUCED o więcej niż 0,02.
-   - Remis (|Δ_M1 − Δ_M2| < 0,01) rozstrzygają kolejno: (a) większa liczba zdarzeń foldu A z poprawą, (b) wyższe F1_loc, (c) M1 jako prostszy.
-   - Jeśli żaden kandydat nie spełnia warunku zabezpieczeń, X04 dostaje kandydata z wyższym Δ, a wynik oznacza się jako „kandydat z naruszonym zabezpieczeniem”.
+4. **Po kampanii I** (1 seed na ramię) powstaje wyłącznie ranking opisowy (etykieta `EXPLORATORY – no confirmatory claim`). Kwalifikacja do X04 jest zdefiniowana tutaj, przed wynikami. Kandydat (M1 lub M2) jest **kwalifikowany**, gdy łącznie:
+   - (E1) Δ eF1-DD > 0 względem B-REDUCED;
+   - (E2) jego estymaty punktowe F1_loc i FPR intact → DD nie są gorsze od B-REDUCED o więcej niż 0,02;
+   - (E3) jego run i run B-REDUCED zakończyły zaplanowany budżet (`completed_planned_budget: true`) i mają `final_eval.json` dla last.pt.
+
+   Do X04 (drugi seed) przechodzi kwalifikowany kandydat z wyższym Δ eF1-DD. Remis (|Δ_M1 − Δ_M2| < 0,01, obaj kwalifikowani) rozstrzygają kolejno: (a) większa liczba zdarzeń foldu A z poprawą, (b) wyższe F1_loc, (c) M1 jako prostszy.
+
+   **Jeżeli żaden kandydat nie jest kwalifikowany** (w tym gdy oba mają Δ ≤ 0 albo każdy z Δ > 0 narusza zabezpieczenie), wynik kampanii I brzmi `NO_ELIGIBLE_CANDIDATE`: nie wybiera się zwycięzcy, X04 i X05 nie startują, a ich budżet wraca do rezerwy i decyzji właściciela. Kandydat z naruszonym zabezpieczeniem nigdy nie przechodzi dalej. Właściciel może osobno zlecić eksperyment diagnostyczny (np. analizę przyczyny naruszenia); taki eksperyment ma własny opis i budżet, nie jest kontynuacją selekcji i nie może zmienić wyniku `NO_ELIGIBLE_CANDIDATE`.
 5. **Po X04** (2 seedy baseline'u i kandydata) stosuje się R1–R4 z Phase 01B na średnich:
    - R1: Δ ≥ +0,015;
    - R2: poprawa w ≥ 2/3 wspieranych zdarzeń A;

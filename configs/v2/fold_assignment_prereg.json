@@ -41,7 +41,7 @@
   "exactly one draw; the seed is never changed after this file is approved",
   "0 valid partitions -> STOP (exit 3, verdict BLOCKED); the rule may only be revised in a new version of this file approved by the owner, with the reason recorded, before any further draw",
   "post-draw checks (cross-fold geographic overlap, cross-fold near-duplicates, manifest integrity) failing -> STOP and report; no re-draw, owner decides",
-  "re-running the tool on the same manifest must reproduce the same draw bit for bit; a different existing record in the output directory is an error",
+  "re-running the tool on the same manifest must reproduce the same draw bit for bit; an existing record in the output directory or in the repository (configs/v2/frozen/folds_v2_frozen.json, committed by kaggle_v2.ps1 -Action FreezeCommit after the first K02 PASS) makes the tool refuse to draw",
   "fold-B labels and per-class statistics are written only to a sealed file (sha256 in the report), never printed"
  ],
  "known_limitations": [

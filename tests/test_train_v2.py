@@ -292,3 +292,79 @@ def test_m2_ddp_gloo_smoke(tmp_path: Path) -> None:
     cfg = _setup(tmp_path, model="damageformer", eval_every_steps=2, max_steps=2)
     r = _run(cfg, tmp_path / "run", nproc=2)
     assert r.returncode == 0, r.stderr[-3000:]
+
+
+def test_final_eval_of_last_pt_when_max_steps_not_multiple_of_cadence(tmp_path: Path) -> None:
+    """AUD-03: max_steps 5 with eval every 3 -> the weights of step 5 (= last.pt) are evaluated and hash-linked."""
+    from dmgcd.io_utils import sha256_file
+
+    cfg = _setup(tmp_path, max_steps=5, eval_every_steps=3)
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 0, r.stderr[-3000:]
+    fe = json.loads((tmp_path / "run" / "final_eval.json").read_text(encoding="utf-8"))
+    assert fe["step"] == fe["evaluated_at_step"] == 5 and fe["completed_planned_budget"] is True
+    assert fe["checkpoint_sha256"] == sha256_file(tmp_path / "run" / "last.pt") and fe["split"]
+    assert torch.load(tmp_path / "run" / "last.pt", map_location="cpu", weights_only=False)["step"] == 5
+    assert "macro" in fe["summary"] and fe["counters"]["optimizer_updates"] == 5
+    ts = json.loads((tmp_path / "run" / "train_summary.json").read_text(encoding="utf-8"))
+    assert [h["step"] for h in ts["history"]] == [3, 5] and ts["final_eval"] == "final_eval.json"
+
+
+def test_incomplete_run_has_no_final_eval(tmp_path: Path) -> None:
+    """AUD-03: a run stopped by the time budget is not presented as a completed equal-compute run."""
+    cfg = _setup(tmp_path, max_steps=50, eval_every_steps=3)
+    r = _run(cfg, tmp_path / "run", "--time-budget-h", "0")
+    assert r.returncode == 0, r.stderr[-3000:]
+    ts = json.loads((tmp_path / "run" / "train_summary.json").read_text(encoding="utf-8"))
+    assert ts["status"] == "time_budget_reached" and ts["completed_planned_budget"] is False and ts["final_eval"] is None
+    assert not (tmp_path / "run" / "final_eval.json").exists()
+
+
+def test_ddp_nonfinite_loss_on_one_rank_skipped_by_all(tmp_path: Path) -> None:
+    """AUD-07: NaN loss on the last rank only at attempt 2 -> both ranks skip (MIN all-reduce), the step is retried
+    with the next batch and the counters separate attempts, updates and skips. (AMP-overflow skips need CUDA: GPU
+    VALIDATION PENDING, checked in X00 via the smoke counters.)"""
+    cfg = _setup(tmp_path, max_steps=4, eval_every_steps=0)
+    r = _run(cfg, tmp_path / "run", "--debug-nonfinite-at-attempt", "2", nproc=2)
+    assert r.returncode == 0, r.stderr[-3000:]
+    ts = json.loads((tmp_path / "run" / "train_summary.json").read_text(encoding="utf-8"))
+    c = ts["counters"]
+    assert ts["status"] == "completed" and ts["step"] == 4
+    assert c == {"attempted_steps": 5, "finite_loss_steps": 4, "optimizer_updates": 4, "skipped_nonfinite_loss": 1,
+                 "amp_overflow_skips": 0, "samples_consumed": 10, "samples_in_optimizer_updates": 8}
+    ck = torch.load(tmp_path / "run" / "last.pt", map_location="cpu", weights_only=False)
+    assert ck["step"] == 4
+
+
+def test_accumulated_micro_batch_loss_differs_from_global_batch_loss() -> None:
+    """AUD-10: averaging per-micro-batch losses (gradient accumulation, and likewise DDP averaging per-rank gradients)
+    is NOT the loss of the whole global batch: CE is a mean over the valid (non-255) pixels of each micro-batch, so
+    micro-batches with many ignored pixels get more weight per pixel; Lovász-softmax (per_image=False) is a non-linear
+    function of the sorted errors of the whole micro-batch. Only a plain per-pixel CE with equal valid-pixel counts per
+    micro-batch is invariant. Documented in PROTOCOL_AMENDMENTS (A3) and PHASE02_AUDIT_REMEDIATION (AUD-10)."""
+    from dmgcd.v2.models import loss_for
+
+    g = torch.Generator().manual_seed(0)
+    logits = torch.randn(4, 4, 16, 16, generator=g)
+    t = torch.randint(0, 4, (4, 16, 16), generator=g)
+    t[:2, :12] = 255  # first micro-batch: 75 % of pixels ignored, second: none
+    halves = (slice(0, 2), slice(2, 4))
+
+    def acc(fn) -> float:  # noqa: ANN001 - loss of the global batch as gradient accumulation sees it
+        return sum(fn(s) for s in halves) / 2
+
+    ce_full, ce_acc = float(loss_fn(logits, t, 0.0)), acc(lambda s: float(loss_fn(logits[s], t[s], 0.0)))
+    assert abs(ce_full - ce_acc) > 1e-3  # CE with unequal ignore counts
+    t2 = torch.randint(0, 4, t.shape, generator=g)  # no ignored pixels: plain CE is invariant ...
+    assert abs(float(loss_fn(logits, t2, 0.0)) - acc(lambda s: float(loss_fn(logits[s], t2[s], 0.0)))) < 1e-5
+
+    def lov(x: torch.Tensor, y: torch.Tensor) -> float:
+        return float(loss_fn(x, y, 1.0)) - float(loss_fn(x, y, 0.0))
+
+    sharp = logits.clone()
+    sharp[:2] += 6 * torch.nn.functional.one_hot(t2[:2], 4).permute(0, 3, 1, 2)  # one micro-batch easy, one hard
+    assert abs(lov(sharp, t2) - acc(lambda s: lov(sharp[s], t2[s]))) > 1e-3  # ... Lovász-softmax is not
+    out = {"dmg": logits, "loc": logits[:, :2]}  # DamageFormer: damage loss + localisation CE + 0.5 Lovász
+    lf = float(loss_for("damageformer", out, t, 0.75))
+    la = acc(lambda s: float(loss_for("damageformer", {k: v[s] for k, v in out.items()}, t[s], 0.75)))
+    assert abs(lf - la) > 1e-3

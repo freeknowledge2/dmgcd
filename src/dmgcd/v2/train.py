@@ -32,19 +32,15 @@ _PROCESS_T0 = time.monotonic()  # before the heavy imports: session time include
 
 import argparse
 import contextlib
-import json
 import logging
 import math
-import os
 import signal
 import sys
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 import torch.distributed as tdist
-import torch.nn.functional as F
 import yaml
 from torch import nn
 from torch.utils.data import DataLoader
@@ -231,12 +227,15 @@ class Trainer:
     """Wired model, optimizer, data and loop state of one rank."""
 
     def __init__(self, cfg: dict[str, Any], run_dir: Path, info: DistInfo, device: torch.device, *, num_workers: int,
-                 time_budget_h: float, debug_signal_at_step: int | None = None) -> None:
+                 time_budget_h: float, debug_signal_at_step: int | None = None,
+                 debug_nonfinite_at_attempt: int | None = None) -> None:
         self.cfg, self.run_dir, self.info, self.device = cfg, run_dir, info, device
         self.cuda = device.type == "cuda"
         self.num_workers = num_workers
         self.budget_s = float(time_budget_h) * 3600.0
         self.debug_signal_at_step = debug_signal_at_step
+        # test hook: make the loss non-finite on the LAST rank only, at optimizer attempt N (DDP agreement test)
+        self.debug_nonfinite_at_attempt = debug_nonfinite_at_attempt
         if self.cuda:
             load_precision_lock(require=True)
         world = info.world_size
@@ -289,7 +288,14 @@ class Trainer:
         self.best_val = -math.inf
         self.best_val_step = -1
         self.bad_streak = 0
-        self.skipped = 0
+        self.skipped = 0  # optimizer attempts skipped because a loss was non-finite (data consumed, no update, step not counted)
+        # Counters kept apart (AUD-07): ``step`` counts attempts with a finite loss (it drives max_steps, evaluation and the
+        # sampler) and INCLUDES AMP-overflow attempts, where GradScaler skipped the weight update.
+        self.attempts = 0
+        self.optimizer_updates = 0
+        self.amp_overflow_skips = 0
+        self.last_eval_step = -1
+        self.last_eval_summary: dict[str, Any] | None = None
         self.prior_wall_s = 0.0
         self.window = self._empty_window()
         self.extensions: list[dict[str, Any]] = []
@@ -313,7 +319,7 @@ class Trainer:
                 "step": self.step, "sampler": self.sampler.state_dict(), "rng": capture_rng_state(),
                 "rng_per_rank": getattr(self, "_rng_per_rank", None), "config": self.cfg,
                 "config_hash": self.config_hash, "history": self.history, "best_val": self.best_val,
-                "best_val_step": self.best_val_step, "skipped": self.skipped,
+                "best_val_step": self.best_val_step, "skipped": self.skipped, "counters": self.counters(),
                 "run_wall_s": self.budget.total_wall_s() if self.budget else self.prior_wall_s,
                 "code_version": code_version(), "experiment_id": self.cfg["experiment_id"], "extensions": self.extensions}
 
@@ -369,6 +375,10 @@ class Trainer:
         self.history = list(ck["history"])
         self.best_val, self.best_val_step = float(ck["best_val"]), int(ck["best_val_step"])
         self.skipped = int(ck.get("skipped", 0))
+        c = ck.get("counters") or {}
+        self.attempts = int(c.get("attempted_steps", self.step + self.skipped))
+        self.optimizer_updates = int(c.get("optimizer_updates", self.step))
+        self.amp_overflow_skips = int(c.get("amp_overflow_skips", 0))
         self.prior_wall_s = float(ck["run_wall_s"])
         self.extensions = list(ck.get("extensions", []))
         if self.config_change_allowed:
@@ -416,6 +426,7 @@ class Trainer:
         """One optimizer step over the per-rank batch in ``accum`` micro-batches (gradient accumulation; DDP syncs
         only on the last one). Returns the mean loss, or ``None`` when the step was skipped because some micro-batch
         loss was non-finite on any rank (decided with a MIN all-reduce, so all ranks skip together)."""
+        self.attempts += 1
         pre = batch["pre"].to(self.device, non_blocking=True)
         post = batch["post"].to(self.device, non_blocking=True)
         target = batch["mask"].to(self.device, non_blocking=True)
@@ -429,6 +440,9 @@ class Trainer:
                 with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=self.cuda):
                     out = self.model(pre[sl], post[sl])
                 loss = loss_for(str(self.cfg["model"]), out, target[sl], float(self.cfg["lovasz_weight"]))
+                if (self.debug_nonfinite_at_attempt == self.attempts and i == 0
+                        and self.info.rank == self.info.world_size - 1):
+                    loss = loss * float("nan")
                 if not self._finite_agreed(loss):
                     self.opt.zero_grad(set_to_none=True)
                     self.bad_streak += 1
@@ -447,13 +461,25 @@ class Trainer:
         self.scaler.step(self.opt)
         self.scaler.update()
         if self.cuda and self.scaler.get_scale() < scale_before:
+            # GradScaler found inf/NaN gradients and skipped optimizer.step(); identical on every rank (gradients are
+            # all-reduced before unscale_), so all ranks skip together
+            self.amp_overflow_skips += 1
             self.window["scale_drops"] += 1
             if self.scaler.get_scale() < MIN_GRAD_SCALE:
                 raise TrainingDivergedError(f"GradScaler scale {self.scaler.get_scale():.3g} < {MIN_GRAD_SCALE} at step {self.step}: "
                                             "persistent FP16 overflow", context={"step": self.step, "scale": self.scaler.get_scale()})
+        else:
+            self.optimizer_updates += 1
         self.window["loss_sum"] += total
         self.window["n"] += 1
         return total
+
+    def counters(self) -> dict[str, int]:
+        """Attempted steps, successful optimizer updates, the two kinds of skips and the data actually consumed."""
+        gb = int(self.cfg["global_batch"])
+        return {"attempted_steps": self.attempts, "finite_loss_steps": self.step, "optimizer_updates": self.optimizer_updates,
+                "skipped_nonfinite_loss": self.skipped, "amp_overflow_skips": self.amp_overflow_skips,
+                "samples_consumed": self.attempts * gb, "samples_in_optimizer_updates": self.optimizer_updates * gb}
 
     @staticmethod
     def _empty_window() -> dict[str, Any]:
@@ -471,6 +497,7 @@ class Trainer:
             "samples_per_s_global": w["n"] * int(self.cfg["global_batch"]) / w["step_s"] if w["step_s"] > 0 else math.nan,
             "peak_vram_alloc_gb": torch.cuda.max_memory_allocated(self.device) / 1e9 if self.cuda else None,
             "peak_vram_reserved_gb": torch.cuda.max_memory_reserved(self.device) / 1e9 if self.cuda else None,
+            **self.counters(),
         }
         if self.cuda:
             torch.cuda.reset_peak_memory_stats(self.device)
@@ -489,6 +516,7 @@ class Trainer:
         records = evaluate(self.core, self.val_ds, self.device, self.info, batch_size=max(1, self.batch // 2),
                            num_workers=self.num_workers)
         s = summarise(records, min_components=int(self.cfg["min_components"]))
+        self.last_eval_step, self.last_eval_summary = self.step, s
         m = s["macro"]
         rec = {"step": self.step, "split": self.cfg["val_split_name"], "eF1_DD": m["eF1_DD"],
                "mIoU_official_macro": m["macro_mIoU_official"], "n_events_primary": m["n_events_primary"],
@@ -569,8 +597,22 @@ class Trainer:
                 break
             self.sampler.epoch += 1
             self.sampler.position = 0
+        if status == "completed" and self.val_ds is not None and self.last_eval_step != self.step:
+            self.run_eval()  # the final weights are evaluated even when max_steps is not a multiple of eval_every_steps
         self.save("last.pt", status)
+        if status == "completed" and self.val_ds is not None and self.info.main:
+            self.write_final_eval(status)
         return status
+
+    def write_final_eval(self, status: str) -> None:
+        """``final_eval.json``: metrics of exactly the weights in last.pt (evaluated right before the final save, no
+        optimizer update in between) with the checkpoint sha256, step, split and the protocol metrics."""
+        ck = self.run_dir / "last.pt"
+        atomic_write_json(self.run_dir / "final_eval.json", {
+            "checkpoint": "last.pt", "checkpoint_sha256": sha256_file(ck), "step": self.step, "evaluated_at_step": self.last_eval_step,
+            "split": self.cfg["val_split_name"], "status": status, "max_steps": int(self.cfg["max_steps"]),
+            "completed_planned_budget": self.step >= int(self.cfg["max_steps"]), "counters": self.counters(),
+            "config_hash": self.config_hash, "summary": self.last_eval_summary})
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
@@ -586,6 +628,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--set", action="append", default=[], metavar="KEY=YAML", help="config override, repeatable")
     ap.add_argument("--allow-config-change", action="store_true")
     ap.add_argument("--debug-signal-at-step", type=int, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--debug-nonfinite-at-attempt", type=int, default=None, help=argparse.SUPPRESS)
     return ap.parse_args(argv)
 
 
@@ -607,7 +650,7 @@ def main(argv: list[str] | None = None) -> CliResult:
         a.run_dir.mkdir(parents=True, exist_ok=True)
         register_shutdown_handlers(lambda: None)
         tr = Trainer(cfg, a.run_dir, info, device, num_workers=a.num_workers, time_budget_h=a.time_budget_h,
-                     debug_signal_at_step=a.debug_signal_at_step)
+                     debug_signal_at_step=a.debug_signal_at_step, debug_nonfinite_at_attempt=a.debug_nonfinite_at_attempt)
         last = a.run_dir / "last.pt"
         resume_from = None if a.resume == "none" else (last if a.resume == "auto" else Path(a.resume))
         if resume_from is not None and resume_from.is_file():
@@ -638,7 +681,10 @@ def main(argv: list[str] | None = None) -> CliResult:
             tr.budget.record("session_end", step=tr.step, samples=tr.step * int(cfg["global_batch"]), status=status)
             atomic_write_json(a.run_dir / "train_summary.json", {"status": status, "step": tr.step, "history": tr.history,
                                                                 "best_val_mIoU": tr.best_val, "best_val_step": tr.best_val_step,
-                                                                "skipped_steps": tr.skipped, "config_hash": tr.config_hash})
+                                                                "skipped_steps": tr.skipped, "config_hash": tr.config_hash,
+                                                                "counters": tr.counters(), "max_steps": int(cfg["max_steps"]),
+                                                                "completed_planned_budget": status == "completed" and tr.step >= int(cfg["max_steps"]),
+                                                                "final_eval": "final_eval.json" if (a.run_dir / "final_eval.json").is_file() else None})
         return CliResult(status=status, details={"step": tr.step, "config_hash": tr.config_hash},
                          summary=[f"{cfg['experiment_id']}: {status} at step {tr.step}"])
     finally:

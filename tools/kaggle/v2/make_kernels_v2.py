@@ -23,7 +23,7 @@ STAGES = {
                     "encoder weights, fast CPU tests of the v2 code."},
     "K01": {"slug": "dmgcd-v2-k01-data", "title": "dmgcd v2 k01 data", "script": "k01_data.py", "gpu": False, "internet": True, "prev": ["K00"],
             "what": "Dataset Download & Integrity Verification (CPU): plan from archive directories, R-core-only extraction of the "
-                    "original 1024 GeoTIFFs from HF Kullervo/BRIGHT @46f202d9, validation, DATASET_MANIFEST.json, composition.csv."},
+                    "original 1024 GeoTIFFs from HF Kullervo/BRIGHT @46f202d9, validation, DATASET_MANIFEST.json and composition.csv (stay on Kaggle), DATASET_MANIFEST_REDACTED.json (downloaded)."},
     "K02": {"slug": "dmgcd-v2-k02-folds", "title": "dmgcd v2 k02 folds", "script": "k02_folds.py", "gpu": False, "internet": False,
             "prev": ["K00", "K01"],
             "what": "Dataset Manifest & Fold Assignment (CPU): manifest integrity, ONE pre-registered fold draw (requires the owner's "

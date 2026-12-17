@@ -40,6 +40,9 @@ from typing import Any
 
 import yaml
 
+from dmgcd.errors import ConfigMismatchError, DataIntegrityError
+from dmgcd.v2.x00_schema import SCHEMA, equal_compute_plan, smoke_record, validate_summary
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_lib import Stage, check_frozen_committed, find_input_dir, main_wrapper, sha256_file  # noqa: E402
 
@@ -252,34 +255,19 @@ class X00:
         done = summ.is_file() and json.loads(summ.read_text(encoding="utf-8"))["step"] == SMOKE_STEPS
         st.check(f"smoke_resume_{model}", done and sum(x["event"] == "session_start" for x in bl) == 2,
                  {"sessions": sum(x["event"] == "session_start" for x in bl)})
+        r["smoke"] = smoke_record(bl)  # shared X00 -> planner contract (dmgcd.v2.x00_schema)
         windows = [x for x in bl if x["event"] == "train_window"]
-        steady, after_start = [], False
-        for x_ in bl:  # the first window of every session holds cuDNN autotuning / allocator warm-up: excluded
-            if x_["event"] == "session_start":
-                after_start = True
-            elif x_["event"] == "train_window":
-                if not after_start:
-                    steady.append(x_)
-                after_start = False
-        ckpts = [x for x in bl if x["event"] == "checkpoint"]
-        evals = [x for x in bl if x["event"] == "eval"]
         if done:
             s = json.loads(summ.read_text(encoding="utf-8"))
+            c = s.get("counters") or {}
             st.check(f"smoke_stable_{model}", s["skipped_steps"] == 0 and all(w_["train_loss_mean"] == w_["train_loss_mean"] for w_ in windows),
-                     {"skipped": s["skipped_steps"], "grad_scale_last": windows[-1].get("grad_scale") if windows else None})
-        r["smoke_warmup_windows_excluded"] = len(windows) - len(steady)
-        r["smoke"] = {
-            "samples_per_s_global_steady": [round(w_["samples_per_s_global"], 2) for w_ in steady],
-            "data_wait_frac_steady": [round(w_["data_wait_frac"], 3) for w_ in steady],
-            "peak_vram_alloc_gb": max((w_.get("peak_vram_alloc_gb") or 0) for w_ in windows) if windows else None,
-            "peak_vram_reserved_gb": max((w_.get("peak_vram_reserved_gb") or 0) for w_ in windows) if windows else None,
-            "grad_scale": [w_.get("grad_scale") for w_ in windows], "grad_scale_drops": sum(w_.get("grad_scale_drops", 0) for w_ in windows),
-            "checkpoint_save_s": [c.get("save_s") for c in ckpts], "checkpoint_bytes": max((c.get("bytes") or 0) for c in ckpts) if ckpts else None,
-            "validation_s_fold_A_subset": [e.get("eval_s") for e in evals],
-            "validation_tiles": [e.get("n_val_tiles") for e in evals],
-            "validation_s_per_tile": [round(e["eval_s"] / e["n_val_tiles"], 4) for e in evals if e.get("n_val_tiles")],
-            "session_starts_wall_s": [x.get("session_wall_s") for x in bl if x["event"] == "session_start"],
-        }
+                     {"skipped_nonfinite": s["skipped_steps"], "amp_overflow_skips": c.get("amp_overflow_skips"),
+                      "optimizer_updates": c.get("optimizer_updates"), "attempted_steps": c.get("attempted_steps"),
+                      "grad_scale_last": windows[-1].get("grad_scale") if windows else None})
+            r["smoke_counters"] = c
+            fe = run_dir / "final_eval.json"
+            st.check(f"smoke_final_eval_of_last_pt_{model}", fe.is_file() and json.loads(fe.read_text(encoding="utf-8"))["step"] == SMOKE_STEPS,
+                     {"final_eval": fe.is_file()})
         for p in run_dir.glob("*.pt"):
             if model != "dual_r34_unet":
                 p.unlink()
@@ -309,6 +297,21 @@ class X00:
         st.check("eval_ddp_equals_single", same, {"tiles": 4 if DRY else 32})
         for p in (st.out / "smoke").rglob("*.pt"):
             p.unlink()
+
+
+CAMPAIGN_QUOTA_H = 3.5  # owner's variant R: every campaign-I run (X01-X05 arms) gets 3.5 quota hours
+
+
+def campaign_projection(summary: dict[str, Any]) -> dict[str, Any]:
+    """Preliminary plan at billing x2 (until measured) and x1 with the SAME computation the planner uses
+    (dmgcd.v2.x00_schema.equal_compute_plan); not frozen: plan_steps_v2.py freezes after the owner approves X00."""
+    out: dict[str, Any] = {"note": "quota h != session wall h != active training h != GPU h (= 2 x wall h on 2x T4)"}
+    for b in (2.0, 1.0):
+        try:
+            out[f"billing_x{b:g}"] = equal_compute_plan(summary, CAMPAIGN_QUOTA_H, b)
+        except (DataIntegrityError, ConfigMismatchError) as exc:
+            out[f"billing_x{b:g}"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return out
 
 
 def body(st: Stage) -> dict[str, Any]:
@@ -343,11 +346,19 @@ def body(st: Stage) -> dict[str, Any]:
     finally:
         x.sampler.stop()
     st.facts["gpu_util_by_phase"] = util_by_phase(st.out / "gpu_util.csv")
-    summary = {"definition_of_sample": f"one {CROP}x{CROP} training crop (pre RGB uint8 + post SAR uint8 + mask)",
-               "per_model": x.results, "elapsed_s": round(st.elapsed_s(), 1),
+    n_t = len((folds / "fold_T.txt").read_text(encoding="utf-8").split())
+    n_a = len((folds / "fold_A.txt").read_text(encoding="utf-8").split())
+    summary = {"schema": SCHEMA, "definition_of_sample": f"one {CROP}x{CROP} training crop (pre RGB uint8 + post SAR uint8 + mask)",
+               "fold_tiles": {"T": n_t, "A": n_a}, "per_model": x.results, "elapsed_s": round(st.elapsed_s(), 1),
                "quota_h_upper_bound": round((st.elapsed_s() + STARTUP_RESERVE_S) / 3600 * BILLING, 3),
                "note": "quota actually used = difference of `kaggle quota` before / after (runbook); smoke validation metrics are "
                        "deliberately not summarised (not a quality experiment)"}
+    summary["campaign_projection"] = campaign_projection(summary)
+    try:
+        validate_summary(summary)
+        st.check("x00_summary_matches_planner_schema", True, SCHEMA)
+    except DataIntegrityError as exc:
+        st.check("x00_summary_matches_planner_schema", False, str(exc))
     (st.out / "x00_summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
     return {"x00_summary": "x00_summary.json"}
 

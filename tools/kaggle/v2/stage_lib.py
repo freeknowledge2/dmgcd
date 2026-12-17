@@ -23,6 +23,7 @@ import datetime as dt
 import glob
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -30,10 +31,18 @@ import subprocess
 import sys
 import time
 import traceback
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 VERDICTS = ("PASS", "FAIL", "BLOCKED")
+REPORT_SCHEMA = "dmgcd.kaggle_stage_report/2"
+# Inputs of the frozen protocol: K02 (the draw) and every later stage must run with identical copies.
+PINNED_FROM_K02 = ("configs/v2/fold_assignment_prereg.json", "src/dmgcd/folds_v2.py", "configs/v2/access_policy.json")
+# Code tree hashed into every report (CODE_VERSION.json and the frozen folds added by FreezeCommit are excluded, so
+# the hash identifies the code a stage ran with, not the upload time).
+TREE_DIRS = ("src", "tools", "configs")
+TREE_EXCLUDE = ("configs/v2/frozen/",)
 STAGES = ("K00", "K01", "K02", "K03", "X00")
 PREVIOUS = {"K00": (), "K01": ("K00",), "K02": ("K00", "K01"), "K03": ("K00", "K01", "K02"), "X00": ("K00", "K01", "K02", "K03")}
 # Token-like strings that must never appear in outputs: Kaggle legacy keys (32 hex after "key"), KGAT_ access tokens,
@@ -61,6 +70,7 @@ class Stage:
         self.name, self.out, self.repo = name, Path(out), Path(repo)
         self.out.mkdir(parents=True, exist_ok=True)
         self.t0 = time.time()
+        self.run_id = uuid.uuid4().hex
         self.checks: list[dict[str, Any]] = []
         self.facts: dict[str, Any] = {}
         self.blocked: list[str] = []
@@ -154,7 +164,15 @@ class Stage:
 
     # ------------------------------------------------------------ previous stages
     def require_previous(self, search_root: Path | None = None) -> dict[str, dict[str, Any]]:
-        """Find the reports of all previous stages among the inputs; BLOCKED unless each has verdict PASS."""
+        """Find the reports of all previous stages among the inputs and check their provenance (AUD-08).
+
+        BLOCKED unless, for every previous stage: the newest report of that stage (schema
+        :data:`REPORT_SCHEMA`, by ``finished``) has verdict PASS (an older PASS never outranks a newer FAIL); the
+        reports form one chain (the previous_stages run ids recorded by each predecessor are the very reports found
+        here); and the frozen-protocol inputs (:data:`PINNED_FROM_K02`) of K02 and every later predecessor equal this
+        stage's code. Other code changes between stages (FreezeCommit, fixes after approve_prereg) are allowed and
+        recorded with the commit and the code-tree hash of each predecessor.
+        """
         search_root = search_root or input_root()
         found: dict[str, dict[str, Any]] = {}
         for prev in PREVIOUS[self.name]:
@@ -168,13 +186,34 @@ class Stage:
                     reps.append((p, r))
             if not reps:
                 self.block(f"report of {prev} not found under {search_root}: attach the {prev} notebook output as an input")
-            path, rep = sorted(reps, key=lambda x: x[1].get("finished", ""))[-1]
-            if rep.get("verdict") != "PASS":
-                self.block(f"{prev} verdict is {rep.get('verdict')!r} ({path}); this stage starts only after {prev} PASS")
-            found[prev] = {"path": path, **rep}
-            self.log(f"previous stage {prev}: PASS ({path}, finished {rep.get('finished')})")
-        self.facts["previous_stages"] = {k: {"path": v["path"], "finished": v.get("finished"), "code_commit": v.get("code", {}).get("commit")}
-                                         for k, v in found.items()}
+            bad = [p for p, r in reps if r.get("schema") != REPORT_SCHEMA or r.get("verdict") not in VERDICTS or not r.get("run_id")]
+            if bad:
+                self.block(f"{prev} report(s) without schema {REPORT_SCHEMA}, a valid verdict or a run_id: {bad[:3]} "
+                           f"(re-run {prev} with the current code)")
+            path, rep = max(reps, key=lambda x: (dt.datetime.fromisoformat(x[1]["finished"]), x[1].get("started", "")))
+            if rep["verdict"] != "PASS":
+                self.block(f"newest {prev} report is {rep['verdict']!r} ({path}, run {rep['run_id']}); this stage starts only after {prev} "
+                           f"PASS, an older PASS does not count")
+            found[prev] = {"path": path, "report_sha256": sha256_file(Path(path)), **rep}
+            self.log(f"previous stage {prev}: PASS ({path}, run {rep['run_id']}, finished {rep.get('finished')})")
+        for name, rep in found.items():
+            for q, ref in (rep.get("facts", {}).get("previous_stages") or {}).items():
+                if q in found and ref.get("run_id") != found[q]["run_id"]:
+                    self.block(f"{name} (run {rep['run_id']}) was made from {q} run {ref.get('run_id')}, but the {q} report found here is run "
+                               f"{found[q]['run_id']}: inputs come from different chains")
+        mine = code_identity(self.repo).get("sha256", {})
+        if self.name in STAGES[STAGES.index("K02"):]:
+            for name, rep in found.items():
+                if STAGES.index(name) < STAGES.index("K02"):
+                    continue
+                theirs = rep.get("code", {}).get("sha256", {})
+                diff = [k for k in PINNED_FROM_K02 if theirs.get(k) != mine.get(k)]
+                if diff:
+                    self.block(f"{name} ran with different frozen-protocol files {diff} than this stage: the draw and its checks must use the "
+                               "same pre-registration, fold rule and access policy")
+        self.facts["previous_stages"] = {k: {"path": v["path"], "run_id": v["run_id"], "report_sha256": v["report_sha256"],
+                                             "finished": v.get("finished"), "code_commit": v.get("code", {}).get("commit"),
+                                             "code_tree_sha256": v.get("code", {}).get("tree_sha256")} for k, v in found.items()}
         return found
 
     # ------------------------------------------------------------ finish
@@ -203,9 +242,11 @@ class Stage:
         else:
             self.check("no_secrets_in_outputs", True, "no token-like strings in stage outputs")
         v = self.verdict()
-        rep = {"schema": "dmgcd.kaggle_stage_report/1", "stage": self.name, "verdict": v,
+        rep = {"schema": REPORT_SCHEMA, "stage": self.name, "verdict": v, "run_id": self.run_id,
+               "session": {"hostname": platform.node(), "kaggle_run_type": os.environ.get("KAGGLE_KERNEL_RUN_TYPE"),
+                           "kaggle_kernel": os.environ.get("KAGGLE_KERNEL_SLUG") or os.environ.get("KAGGLE_URL_BASE"), "pid": os.getpid()},
                "started": dt.datetime.fromtimestamp(self.t0, dt.timezone.utc).isoformat(timespec="seconds"),
-               "finished": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+               "finished": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
                "elapsed_s": round(self.elapsed_s(), 1), "blocked_reasons": self.blocked,
                "n_checks": len(self.checks), "n_failed_required": sum(c["required"] and c["status"] != "PASS" for c in self.checks),
                "checks": self.checks, "facts": self.facts, "code": code_identity(self.repo), **(extra or {})}
@@ -232,6 +273,13 @@ def code_identity(repo: Path) -> dict[str, Any]:
                 "configs/v2/access_policy.json", "configs/precision.lock.json"):
         p = Path(repo) / rel
         info.setdefault("sha256", {})[rel] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+    tree = hashlib.sha256()
+    for d in TREE_DIRS:
+        for p in sorted((Path(repo) / d).rglob("*")):
+            rel = p.relative_to(repo).as_posix()
+            if p.is_file() and "__pycache__" not in rel and not rel.startswith(TREE_EXCLUDE):
+                tree.update(rel.encode() + b"\0" + hashlib.sha256(p.read_bytes()).hexdigest().encode() + b"\n")
+    info["tree_sha256"] = tree.hexdigest()
     return info
 
 

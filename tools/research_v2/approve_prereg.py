@@ -1,4 +1,4 @@
-"""Record the owner's approval of the fold pre-registration and of the protocol amendments A1–A3 (P02-3).
+"""Record the owner's approval of the fold pre-registration and of the protocol amendments A1–A4 (P02-3).
 
 Run by the project owner only, after reading ``configs/v2/fold_assignment_prereg.json`` and
 ``docs/research_v2/PROTOCOL_AMENDMENTS_A1_A3.md``; then commit both files and upload the code to Kaggle again.

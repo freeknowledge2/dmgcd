@@ -66,18 +66,18 @@ foreach ($s in 'K00','K01') {   # przykład; każdy etap uruchamiaj świadomie, 
 | Etap | Akcelerator / Internet | Wejścia | Co robi | Czas (ESTIMATED) |
 |---|---|---|---|---|
 | K00 | brak / tak | dmgcd-code | wersje, dysk, RAM, dostęp do HF @46f202d9 i do wag, szybkie testy CPU | 10–20 min |
-| K01 | brak / tak | + K00 | plan z katalogów archiwów; ekstrakcja tylko R-core (oryginalne GeoTIFF 1024); walidacja; DATASET_MANIFEST.json | 1–3 h |
+| K01 | brak / tak | + K00 | plan z katalogów archiwów; ekstrakcja tylko R-core (oryginalne GeoTIFF 1024); walidacja; DATASET_MANIFEST.json i composition.csv zostają na Kaggle, lokalnie trafia tylko DATASET_MANIFEST_REDACTED.json (AUD-04) | 1–3 h |
 | K02 | brak / nie | + K00, K01 | **wymaga zatwierdzonej prerejestracji**; jedno losowanie foldów; dataset_lock.json | 5–15 min |
 | K03 | brak / tak | + K00–K02 | pobranie wag M1/M2; testy v2; smoke każdego modelu na prawdziwych danych z przerwaniem i wznowieniem; odmowy foldu B | 30–60 min |
 | X00 | GPU T4 ×2 / nie | + K00–K03 | walidacja GPU i benchmark (raport GPU_X00_BENCHMARK_REPORT.md) | ≤ 1 h ściany = ≤ 2 h kwoty przy ×2 |
 
-### Przed K02: zatwierdzenie A1–A3 i reguły foldów
+### Przed K02: zatwierdzenie A1–A4 i reguły foldów
 
 Najpierw przeczytaj `docs\research_v2\PROTOCOL_AMENDMENTS_A1_A3.md` i `configs\v2\fold_assignment_prereg.json`. Potem:
 
 ```powershell
 py -3 tools\research_v2\approve_prereg.py --approver "<Twoje imię>"
-git add configs/v2/fold_assignment_prereg.json; git commit -m "Owner approval of fold pre-registration and A1-A3"
+git add configs/v2/fold_assignment_prereg.json; git commit -m "Owner approval of fold pre-registration and A1-A4"
 .\tools\kaggle\v2\kaggle_v2.ps1 -Action UploadCode -Owner $O
 ```
 
@@ -100,10 +100,10 @@ Bez tego kroku K02 kończy się werdyktem BLOCKED i niczego nie losuje. Każda z
 .\tools\kaggle\v2\kaggle_v2.ps1 -Action Push     -Stage X00 -Owner $O   # gate K00-K03 PASS; limit z księgi x00_spend.json; quota_before.json
 .\tools\kaggle\v2\kaggle_v2.ps1 -Action Wait     -Stage X00 -Owner $O
 .\tools\kaggle\v2\kaggle_v2.ps1 -Action Fetch    -Stage X00 -Owner $O
-.\tools\kaggle\v2\kaggle_v2.ps1 -Action X00Quota -Owner $O              # quota_after.json, zużycie i szacunek mnożnika
+.\tools\kaggle\v2\kaggle_v2.ps1 -Action X00Quota -Owner $O              # 2 odczyty kwoty w odstępie 10 min; kod 3 = pomiar nieprzyjęty, rezerwacja zostaje
 ```
 
-- Budżet X00 to łącznie 2,0 h kwoty, **wliczając nieudane i powtórzone sesje** (`-X00QuotaHours` przyjmuje najwyżej 2.0). Skrypt prowadzi księgę `C:\dev\_kaggle_stage\dmgcd_v2\x00_spend.json`: każdy push rezerwuje pełny limit sesji (najgorszy przypadek), a `-Action X00Quota` zastępuje rezerwację zmierzonym zużyciem. Push odmawia, gdy zostaje mniej niż 0,25 h.
+- Budżet X00 to łącznie 2,0 h kwoty, **wliczając nieudane i powtórzone sesje** (`-X00QuotaHours` przyjmuje najwyżej 2.0). Skrypt prowadzi księgę `C:\dev\_kaggle_stage\dmgcd_v2\x00_spend.json` (fail-closed, AUD-05; mechanizm oczekujący na walidację środowiskową): każdy push zapisuje rezerwację pełnego limitu sesji **przed** wysłaniem (nieudany push też zostaje zarezerwowany). `-Action X00Quota` zastępuje rezerwację pomiarem tylko gdy sesja jest zakończona, raport X00 jest nowszy niż push, dwa odczyty kwoty w odstępie `-SettleMinutes` (domyślnie 10) są równe, okres kwoty się nie odnowił, delta ≥ 0 i nie mniejsza niż czas skryptu, a wpis nie był już mierzony. Kwota dopisana później przez Kaggle jest doliczana przy następnym pushu. Push odmawia, gdy zostaje mniej niż 0,25 h albo gdy sesja X00 jeszcze trwa.
 - Pierwszy push: `kaggle kernels push -p ... -t 3600 --accelerator NvidiaTeslaT4`, czyli 2,0 h kwoty / ×2 = 3600 s ściany. Kaggle zatrzymuje sesję po tym czasie po swojej stronie. Kolejny push dostaje tylko resztę budżetu (np. po zmierzonym zużyciu 1,2 h: `-t 1440`).
 - Ten sam limit ściany jest wpisywany do notebooka X00 przy każdym pushu (`DMGCD_X00_WALL_S`), więc wewnętrzny termin skryptu (limit − 300 s na start − 240 s na raport) zgadza się z twardym limitem. Skrypt pomija kroki, które by się nie zmieściły, więc raport zawsze powstaje. Suma szacunków kroków to ok. 2430 s przy terminie 3060 s; przy krótszym limicie część kroków zostanie pominięta i werdykt będzie FAIL.
 - Jeśli `X00Quota` pokaże mnożnik ok. 1,0, kolejne sesje GPU można planować z `-BillingMultiplier 1.0`. X00 nie powtarza się automatycznie: decyzję podejmuje właściciel.
@@ -143,6 +143,7 @@ Kod komórek pozostaje bez zmian. Limitu `-t` nie da się wtedy ustawić; X00 po
 - `-Action Status` / `kaggle kernels status <owner>/<slug>`: stan sesji.
 - `kaggle kernels logs <owner>/<slug>`: log sesji. `Fetch` zapisuje go jako `kaggle_kernel_log.txt`.
 - `Fetch` czyści najpierw `reports\<etap>\output`, więc bramka nigdy nie czyta raportu z wcześniejszego uruchomienia.
+- Bramka (AUD-08) przyjmuje raport poprzednika tylko ze schematem `dmgcd.kaggle_stage_report/2` i `run_id`, zakończony **po** ostatnim pushu tego etapu (`reports\<etap>\push.json`) i wskazujący jako swoich poprzedników dokładnie lokalnie pobrane raporty. Komunikat „stale report” oznacza: poczekaj na koniec sesji (`-Action Wait`) i pobierz wynik ponownie.
 - Windows PowerShell 5.1: skrypt zapisuje JSON jako UTF-8 bez BOM (`CODE_VERSION.json`, metadane) i uruchamia polecenia natywne z `ErrorActionPreference = 'Continue'`, oceniając tylko kod wyjścia. Etapy w Pythonie czytają `CODE_VERSION.json` także z BOM.
 - W wyniku etapu: `stage_log.txt` (pełny log), `logs/<krok>.txt` (wyjście każdego polecenia), `stage_report.json` (kontrole z dowodami).
 - BLOCKED oznacza niespełniony warunek wstępny (brak PASS poprzednika, brak zatwierdzenia, GPU w etapie CPU). FAIL oznacza nieudaną wymaganą kontrolę. W obu przypadkach nie wypychaj następnego etapu; przekaż raport do analizy.
