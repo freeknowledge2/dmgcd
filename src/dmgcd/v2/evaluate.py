@@ -28,13 +28,13 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from dmgcd.access_lock import authorize, file_sha256, load_policy
+from dmgcd.access_lock import authorize, check_events, file_sha256, load_policy
 from dmgcd.errors import CliResult, DataIntegrityError, cli_entry
 from dmgcd.io_utils import atomic_write_json, atomic_write_text
 from dmgcd.metrics_v2 import EventAccumulator, component_counts, confusion_from_arrays, event_table, macro_summary, object_confusion
 from dmgcd.models.bright_unet import BrightUNet, bright_input
 from dmgcd.platform_utils import project_root
-from dmgcd.v2.data import BrightRawDataset, read_id_list
+from dmgcd.v2.data import BrightRawDataset, event_of, read_id_list
 from dmgcd.v2.dist import DistInfo, all_gather_objects, destroy, init_from_env
 
 __all__ = ["COUNT_COLUMNS", "tile_record", "evaluate", "aggregate_records", "summarise", "records_to_csv", "bright_predict"]
@@ -151,14 +151,17 @@ def main(argv: list[str] | None = None) -> CliResult:
         ck = torch.load(a.checkpoint, map_location="cpu", weights_only=False)
         model_hash = f"{ck['config_hash']}:{file_sha256(a.checkpoint)}"
         entry = None
+        ids = read_id_list(a.split_list)
         if info.main:
-            entry = authorize(load_policy(a.policy), split=a.split_name, purpose=a.purpose, phase=a.phase,
+            policy = load_policy(a.policy)
+            check_events(policy, {event_of(i) for i in ids}, split=a.split_name)
+            entry = authorize(policy, split=a.split_name, purpose=a.purpose, phase=a.phase,
                               model_hash=model_hash, log_path=a.access_log, manifest_path=a.manifest)
         entry = all_gather_objects(entry, info)[0]
         model = BrightUNet()
         model.load_state_dict(ck["model"], strict=True)
         model = model.to(device).to(memory_format=torch.channels_last)
-        ds = BrightRawDataset(a.data_root, read_id_list(a.split_list), train=False)
+        ds = BrightRawDataset(a.data_root, ids, train=False)
         records = evaluate(model, ds, device, info, batch_size=a.batch_size, num_workers=a.num_workers)
         summary = summarise(records, min_components=a.min_components)
         summary.update({"checkpoint": str(a.checkpoint), "model_hash": model_hash, "step": int(ck["step"]),

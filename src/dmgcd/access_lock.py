@@ -33,7 +33,7 @@ from typing import Any, Iterator, Mapping
 
 from dmgcd.errors import DataIntegrityError, DataLeakError
 
-__all__ = ["FORBIDDEN_PURPOSES", "exclusive_log", "load_policy", "policy_sha256", "file_sha256", "authorize", "close_purpose", "read_log"]
+__all__ = ["FORBIDDEN_PURPOSES", "exclusive_log", "check_events", "load_policy", "policy_sha256", "file_sha256", "authorize", "close_purpose", "read_log"]
 
 LOCK_STALE_S = 600.0
 LOCK_TIMEOUT_S = 60.0
@@ -95,6 +95,32 @@ def read_log(log_path: Path) -> list[dict[str, Any]]:
                 break
             raise DataIntegrityError(f"access log {log_path} line {i + 1} is not valid JSON", context={"path": str(log_path)}) from exc
     return out
+
+
+def check_events(policy: Mapping[str, Any], events: Any, *, split: str) -> None:
+    """Content check: an unprotected read or a training set must not contain events of a protected split.
+
+    ``policy["protected_events"]`` maps protected splits to event lists; a ``null`` list means the composition is not
+    frozen yet, and then every check fails closed (no event can be shown not to belong to it). Protected splits
+    themselves are not checked here (their access is governed by :func:`authorize`).
+
+    Raises:
+        DataLeakError: overlap with protected events, or a pending (``null``) protected event list.
+    """
+    if split in policy.get("splits", {}):
+        return
+    evs = set(events)
+    for name, lst in policy.get("protected_events", {}).items():
+        if name.startswith("_"):
+            continue
+        if lst is None:
+            raise DataLeakError(f"events of protected split {name!r} are not frozen (null in the policy); refusing {split!r} "
+                                f"with events {sorted(evs)} until folds are drawn (N4) or the owner records the shared design",
+                                context={"split": split, "pending": name})
+        overlap = sorted(evs & set(lst))
+        if overlap:
+            raise DataLeakError(f"{split!r} contains events {overlap} of protected split {name!r}",
+                                context={"split": split, "protected": name, "overlap": overlap})
 
 
 @contextmanager

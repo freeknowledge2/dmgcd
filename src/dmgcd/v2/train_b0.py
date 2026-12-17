@@ -7,7 +7,8 @@ in ``run_manifest.json``): FP16 autocast + GradScaler on CUDA (upstream FP32), C
 has none; 255 appears only in padding), optional DDP over 2 GPUs with a global batch of 16 split across ranks and
 SyncBatchNorm, gradient clipping (``clip_grad_norm``, default 0 = off as upstream), a step budget far below the
 official 50 000 steps, per-sample deterministic augmentation streams, and evaluation on last.pt (protocol 2.0) with
-best-on-val kept as metadata and an optional ``best_val.pt`` for comparison with the official selection rule.
+best-on-val kept as metadata and an optional ``best_val.pt`` (selected on the event-macro mIoU; upstream selects on
+pixel-pooled mIoU over the whole val set, so best_val.pt only approximates the official selection rule).
 
 Kaggle hardening: ``last.pt`` every ``ckpt_every_min`` (<= 15) minutes, at every evaluation, on SIGINT/SIGTERM/
 SIGBREAK and when ``--time-budget-h`` is reached; ``--resume auto`` continues from ``last.pt`` with the same samples,
@@ -20,6 +21,10 @@ The stop decision is agreed across ranks every step (all-reduce of a flag), so a
 
 from __future__ import annotations
 
+import time
+
+_PROCESS_T0 = time.monotonic()  # before the heavy imports: session time includes import, DDP init and data setup
+
 import argparse
 import json
 import logging
@@ -27,7 +32,6 @@ import math
 import os
 import signal
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +43,7 @@ import yaml
 from torch import nn
 from torch.utils.data import DataLoader
 
-from dmgcd.access_lock import authorize, load_policy
+from dmgcd.access_lock import authorize, check_events, load_policy
 from dmgcd.checkpoint import capture_rng_state, code_version, restore_rng_state
 from dmgcd.config import config_hash as dict_hash
 from dmgcd.disk import require_free_gb
@@ -70,6 +74,7 @@ DEFAULTS: dict[str, Any] = {
     "max_consecutive_bad_steps": 20, "access_policy": None, "access_log": None, "deterministic": False,
 }
 RUNTIME_KEYS = frozenset({"data_root", "access_log", "access_policy", "train_list", "val_list"})  # locations; list contents are hashed
+MIN_GRAD_SCALE = 2.0 ** -8
 V2_REQUIRED = ("model", "optimizer", "scaler", "step", "sampler", "rng", "config", "config_hash", "history",
                "run_wall_s", "code_version")
 
@@ -157,6 +162,10 @@ class Trainer:
         if overlap:
             raise DataIntegrityError(f"{len(overlap)} ids in both train and val lists", context={"examples": sorted(overlap)[:5]})
         _check_event_sources(cfg, self.train_ids)
+        if cfg["access_policy"]:
+            policy = load_policy(Path(cfg["access_policy"]))
+            check_events(policy, {event_of(i) for i in self.train_ids}, split="train")
+            check_events(policy, {event_of(i) for i in self.val_ids}, split=str(cfg["val_split_name"]))
         self.train_ds = BrightRawDataset(root, self.train_ids, train=True, crop=int(cfg["crop"]), seed=int(cfg["seed"]))
         self.val_ds = BrightRawDataset(root, self.val_ids, train=False) if self.val_ids else None
         self.sampler = ResumableShardSampler(len(self.train_ids), batch_size=self.batch, seed=int(cfg["seed"]),
@@ -177,11 +186,13 @@ class Trainer:
         self.bad_streak = 0
         self.skipped = 0
         self.prior_wall_s = 0.0
+        self.window = {"loss_sum": 0.0, "n": 0, "scale_drops": 0, "data_wait_s": 0.0, "step_s": 0.0}
         sem = {k: v for k, v in cfg.items() if k not in RUNTIME_KEYS}
         self.config_hash = dict_hash({**sem, "train_lists_sha256": sha256_file(Path(cfg["train_list"])),
                                       "val_list_sha256": sha256_file(Path(cfg["val_list"])) if cfg["val_list"] else None,
                                       "world_size": world})
         self.budget: BudgetLogger | None = None
+        self.t_session_start = _PROCESS_T0
 
     @property
     def core(self) -> nn.Module:
@@ -205,7 +216,7 @@ class Trainer:
             atomic_torch_save(self.state(), self.run_dir / name)
             if self.budget:
                 self.budget.record("checkpoint", step=self.step, samples=self.step * int(self.cfg["global_batch"]),
-                                   name=name, reason=reason)
+                                   name=name, reason=reason, **(self.pop_stats() if reason == "periodic" else {}))
         self.info.barrier()
 
     def resume(self, path: Path, allow_change: bool = False) -> None:
@@ -279,9 +290,27 @@ class Trainer:
         self.scaler.unscale_(self.opt)
         if float(self.cfg["clip_grad_norm"]) > 0:
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.cfg["clip_grad_norm"]))
+        scale_before = self.scaler.get_scale()
         self.scaler.step(self.opt)
         self.scaler.update()
-        return float(loss.detach())
+        if self.cuda and self.scaler.get_scale() < scale_before:
+            self.window["scale_drops"] += 1
+            if self.scaler.get_scale() < MIN_GRAD_SCALE:
+                raise TrainingDivergedError(f"GradScaler scale {self.scaler.get_scale():.3g} < {MIN_GRAD_SCALE} at step {self.step}: "
+                                            "persistent FP16 overflow", context={"step": self.step, "scale": self.scaler.get_scale()})
+        value = float(loss.detach())
+        self.window["loss_sum"] += value
+        self.window["n"] += 1
+        return value
+
+    def pop_stats(self) -> dict[str, Any]:
+        """Training statistics since the previous call (mean loss, GradScaler scale and drops, data-wait fraction)."""
+        w = self.window
+        out = {"train_loss_mean": w["loss_sum"] / w["n"] if w["n"] else math.nan, "steps_in_window": w["n"],
+               "grad_scale": float(self.scaler.get_scale()) if self.cuda else None, "grad_scale_drops": w["scale_drops"],
+               "data_wait_frac": w["data_wait_s"] / w["step_s"] if w["step_s"] > 0 else math.nan}
+        self.window = {"loss_sum": 0.0, "n": 0, "scale_drops": 0, "data_wait_s": 0.0, "step_s": 0.0}
+        return out
 
     def run_eval(self) -> dict[str, Any] | None:
         """Evaluate on the validation list (access-checked), update history and best-val metadata."""
@@ -298,7 +327,8 @@ class Trainer:
         m = s["macro"]
         rec = {"step": self.step, "split": self.cfg["val_split_name"], "eF1_DD": m["eF1_DD"],
                "mIoU_official_macro": m["macro_mIoU_official"], "n_events_primary": m["n_events_primary"],
-               "FAR_DD_noDamageEvents": m["FAR_DD_noDamageEvents"], "eval_s": round(time.monotonic() - t0, 2)}
+               "FAR_DD_noDamageEvents": m["FAR_DD_noDamageEvents"], "eval_s": round(time.monotonic() - t0, 2),
+               **self.pop_stats()}
         self.history.append(rec)
         improved = not math.isnan(m["macro_mIoU_official"]) and m["macro_mIoU_official"] > self.best_val
         if improved:
@@ -312,43 +342,63 @@ class Trainer:
             self.save("best_val.pt", "best_val_mIoU")
         return rec
 
+    def _agree(self, stop: bool, ckpt_due: bool, out_of_time: bool) -> tuple[bool, bool, bool]:
+        """One MAX all-reduce of (stop, ckpt_due, out_of_time): every rank takes the same branch (no collective
+        reordering when per-rank clocks disagree on the 15-minute checkpoint or the time budget)."""
+        if not self.info.enabled:
+            return stop, ckpt_due, out_of_time
+        flags = torch.tensor([float(stop), float(ckpt_due), float(out_of_time)], device=self.device)
+        tdist.all_reduce(flags, op=tdist.ReduceOp.MAX)
+        return bool(flags[0] > 0), bool(flags[1] > 0), bool(flags[2] > 0)
+
     def fit(self) -> str:
         """Train until ``max_steps``, a shutdown signal or the time budget; returns the final status."""
         cfg = self.cfg
         max_steps, eval_every = int(cfg["max_steps"]), int(cfg["eval_every_steps"])
         ckpt_s = float(cfg["ckpt_every_min"]) * 60.0
         last_ckpt = time.monotonic()
-        t_session = time.monotonic()
+        t_session = self.t_session_start
         status = "completed"
         while self.step < max_steps:
-            for batch in self._loader():
+            it = iter(self._loader())
+            exhausted = False
+            while True:
+                t_wait = time.monotonic()
+                try:
+                    batch = next(it)
+                except StopIteration:
+                    exhausted = True
+                    break
+                t_compute = time.monotonic()
                 loss = self.train_step(batch)
+                self.window["data_wait_s"] += t_compute - t_wait
+                self.window["step_s"] += time.monotonic() - t_wait
                 self.sampler.position += 1
                 if loss is not None:
                     self.step += 1
                 if self.info.main and self.step % 50 == 0 and loss is not None:
                     log.info("step %d loss %.4f", self.step, loss)
                 if self.debug_signal_at_step is not None and self.step == self.debug_signal_at_step and self.info.main:
-                    os.kill(os.getpid(), signal.SIGTERM if hasattr(signal, "SIGTERM") else signal.SIGINT)
+                    signal.raise_signal(signal.SIGINT)  # goes through the Python handler on Windows and POSIX
                     self.debug_signal_at_step = None
                 if eval_every > 0 and loss is not None and self.step % eval_every == 0:
                     self.run_eval()
                     self.save("last.pt", "eval")
                     last_ckpt = time.monotonic()
                 out_of_time = time.monotonic() - t_session > self.budget_s
-                stop = self._stop_agreed(shutdown_requested() or out_of_time)
+                stop, ckpt_due, out_of_time = self._agree(shutdown_requested() or out_of_time,
+                                                          time.monotonic() - last_ckpt > ckpt_s, out_of_time)
                 if stop or self.step >= max_steps:
                     if stop:
-                        status = "time_budget_reached" if out_of_time and not shutdown_requested() else "interrupted_checkpointed"
+                        status = "time_budget_reached" if out_of_time else "interrupted_checkpointed"
                     break
-                if time.monotonic() - last_ckpt > ckpt_s:
+                if ckpt_due:
                     self.save("last.pt", "periodic")
                     last_ckpt = time.monotonic()
-            else:
-                self.sampler.epoch += 1
-                self.sampler.position = 0
-                continue
-            break
+            if not exhausted:
+                break
+            self.sampler.epoch += 1
+            self.sampler.position = 0
         self.save("last.pt", status)
         return status
 
@@ -395,7 +445,8 @@ def main(argv: list[str] | None = None) -> CliResult:
         elif a.resume not in ("auto", "none"):
             raise ResumeError(f"--resume {a.resume}: file not found", context={"path": a.resume})
         tr.budget = BudgetLogger(a.run_dir / "budget_log.jsonl", run_id=tr.config_hash[:12], world_size=info.world_size,
-                                 n_gpus=info.world_size if tr.cuda else 0, enabled=info.main, prior_wall_s=tr.prior_wall_s)
+                                 n_gpus=torch.cuda.device_count() if tr.cuda else 0, enabled=info.main, prior_wall_s=tr.prior_wall_s,
+                                 t0=_PROCESS_T0)
         if info.main:
             write_provenance(a.run_dir, list(cfg["sources"]), track=cfg["track"])
             atomic_write_json(a.run_dir / "run_manifest.json", {

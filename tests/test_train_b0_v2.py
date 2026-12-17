@@ -17,6 +17,15 @@ from dmgcd.v2.budget import summarise_budget_log
 from dmgcd.v2.train_b0 import load_config, loss_fn
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _drop_checkpoints(tmp_path: Path):  # noqa: ANN202 - pytest fixture
+    """Delete checkpoints after each test: UNet checkpoints with optimizer state are ~0.4 GB each and would otherwise
+    accumulate in pytest's retained tmp directories and starve later disk-budget tests of the suite."""
+    yield
+    for p in tmp_path.rglob("*.pt"):
+        p.unlink(missing_ok=True)
 EVENTS = {"turkey-earthquake": 3, "haiti-earthquake": 3, "beirut-explosion": 2}
 
 
@@ -29,6 +38,10 @@ def _setup(tmp: Path, events: dict[str, int] | None = None, **cfg_over: object) 
     (tmp / "val.txt").write_text("\n".join(val), encoding="utf-8")
     cfg = {"data_root": str(data), "train_list": str(tmp / "train.txt"), "val_list": str(tmp / "val.txt"), "crop": 64,
            "global_batch": 2, "max_steps": 6, "eval_every_steps": 3, "seed": 7, "min_components": 1, "keep_best_val": False}
+    pol = json.loads((ROOT / "configs" / "v2" / "access_policy.json").read_text(encoding="utf-8"))
+    pol["protected_events"]["fold_B"] = ["noto-earthquake"]  # frozen test composition
+    (tmp / "policy.json").write_text(json.dumps(pol), encoding="utf-8")
+    cfg["access_policy"] = str(tmp / "policy.json")
     cfg.update(cfg_over)
     path = tmp / "cfg.yaml"
     path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
@@ -127,3 +140,25 @@ def test_ddp_gloo_resume_equals_uninterrupted(tmp_path: Path) -> None:
     res = _run(cfg, tmp_path / "part", nproc=2)
     assert res.returncode == 0, res.stderr[-3000:]
     _assert_equal_ckpt(tmp_path / "full" / "last.pt", tmp_path / "part" / "last.pt")
+
+
+def test_pending_fold_composition_blocks_training(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path, access_policy=str(ROOT / "configs" / "v2" / "access_policy.json"))
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 3, r.stderr[-2000:]  # fold_B events null in the real policy -> fail closed
+
+
+def test_training_on_fold_b_event_refused(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path, {**EVENTS, "noto-earthquake": 2})
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 3, r.stderr[-2000:]
+
+
+@pytest.mark.slow
+def test_ddp_frequent_periodic_checkpoints_do_not_deadlock(tmp_path: Path) -> None:
+    """ckpt_every_min ~ 0: per-rank clocks would disagree almost every step without the agreed flags."""
+    cfg = _setup(tmp_path, eval_every_steps=0, ckpt_every_min=0.0001)
+    env_timeout = _run(cfg, tmp_path / "run", nproc=2)
+    assert env_timeout.returncode == 0, env_timeout.stderr[-3000:]
+    log = [json.loads(x) for x in (tmp_path / "run" / "budget_log.jsonl").read_text().splitlines()]
+    assert sum(r["event"] == "checkpoint" and r.get("reason") == "periodic" for r in log) >= 3

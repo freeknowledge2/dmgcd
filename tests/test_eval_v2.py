@@ -22,6 +22,15 @@ from dmgcd.v2.evaluate import summarise, tile_record
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _drop_checkpoints(tmp_path: Path):  # noqa: ANN202 - pytest fixture
+    """Delete checkpoints after each test: UNet checkpoints with optimizer state are ~0.4 GB each and would otherwise
+    accumulate in pytest's retained tmp directories and starve later disk-budget tests of the suite."""
+    yield
+    for p in tmp_path.rglob("*.pt"):
+        p.unlink(missing_ok=True)
+
+
 def test_tile_records_match_direct_accumulator() -> None:
     rng = np.random.default_rng(3)
     recs, acc = [], EventAccumulator()
@@ -48,14 +57,17 @@ def _fixture(tmp: Path) -> tuple[Path, Path]:
     torch.manual_seed(0)
     ck = tmp / "ck.pt"
     torch.save({"model": BrightUNet().state_dict(), "config_hash": "testhash", "step": 0}, ck)
+    pol = json.loads((ROOT / "configs" / "v2" / "access_policy.json").read_text(encoding="utf-8"))
+    pol["protected_events"]["fold_B"] = ["haiti-earthquake"]
+    (tmp / "policy.json").write_text(json.dumps(pol), encoding="utf-8")
     return ck, tmp / "val.txt"
 
 
 def _eval(tmp: Path, ck: Path, lst: Path, out: str, *, split: str = "val_iid", purpose: str = "monitoring",
-          nproc: int = 1) -> subprocess.CompletedProcess[str]:
+          nproc: int = 1, policy: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "OMP_NUM_THREADS": "1"}
     base = ["-m", "dmgcd.v2.evaluate", "--checkpoint", str(ck), "--data-root", str(tmp / "bright"), "--split-list", str(lst),
-            "--split-name", split, "--purpose", purpose, "--phase", "campaign1", "--access-log", str(tmp / "access.jsonl"),
+            "--split-name", split, "--purpose", purpose, "--policy", str(policy or tmp / "policy.json"), "--phase", "campaign1", "--access-log", str(tmp / "access.jsonl"),
             "--min-components", "1", "--batch-size", "2", "--num-workers", "0", "--device", "cpu", "--out", str(tmp / out)]
     cmd = [sys.executable, *base] if nproc == 1 else [sys.executable, "-m", "torch.distributed.run", "--standalone",
                                                       "--nproc_per_node", str(nproc), *base]
@@ -97,3 +109,14 @@ def test_exclusive_log_blocks_second_writer(tmp_path: Path) -> None:
     os.utime(lock, (0, 0))  # stale lock from a killed process
     with exclusive_log(log, timeout_s=0.3, stale_s=1.0):
         pass
+
+
+def test_cli_event_content_lock(tmp_path: Path) -> None:
+    ck, lst = _fixture(tmp_path)
+    r = _eval(tmp_path, ck, lst, "pend", policy=ROOT / "configs" / "v2" / "access_policy.json")
+    assert r.returncode == 3, r.stderr[-2000:]  # fold_B composition pending -> fail closed
+    pol = json.loads((tmp_path / "policy.json").read_text())
+    pol["protected_events"]["fold_B"] = ["noto-earthquake"]  # one of the evaluated events
+    (tmp_path / "p2.json").write_text(json.dumps(pol))
+    r = _eval(tmp_path, ck, lst, "leak", policy=tmp_path / "p2.json")
+    assert r.returncode == 3, r.stderr[-2000:]

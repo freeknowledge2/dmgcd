@@ -22,9 +22,9 @@ class BudgetLogger:
     """Appends budget records to ``path`` (rank 0 only; other ranks get a disabled logger)."""
 
     def __init__(self, path: Path, *, run_id: str, world_size: int, n_gpus: int, enabled: bool = True,
-                 prior_wall_s: float = 0.0) -> None:
+                 prior_wall_s: float = 0.0, t0: float | None = None) -> None:
         self.path, self.run_id, self.world, self.n_gpus, self.enabled = Path(path), run_id, world_size, n_gpus, enabled
-        self.t0 = time.monotonic()
+        self.t0 = time.monotonic() if t0 is None else float(t0)  # pass the process start to count setup time
         self.prior_wall_s = float(prior_wall_s)
         self.session = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
