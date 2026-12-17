@@ -1,0 +1,35 @@
+{
+  "schema": "dmgcd.folds_v2/1",
+  "status": "PENDING_COMPOSITION",
+  "note": "Rule and seed frozen in this draft; T/A/B are drawn only after composition.csv (component counts from masks) exists. No assignment was drawn on proxy data.",
+  "rule": {
+    "n_a": 3,
+    "n_b": 3,
+    "design": "nested",
+    "min_components": 50,
+    "min_supported_events": 3,
+    "large_events": [
+      "turkey-earthquake",
+      "la_palma-volcano",
+      "morocco-earthquake"
+    ],
+    "max_large_per_fold": 1,
+    "min_train_tile_share": 0.4,
+    "min_hazards_per_fold": 2,
+    "seed": 20261216
+  },
+  "command": "python tools/research_v2/event_composition.py --targets <target dir> --out <dir> && python tools/research_v2/make_folds_v2.py --composition <dir>/composition.csv --out <dir>",
+  "sensitivity_valid_partitions": {
+    "nested_3_3_all_supported": 184,
+    "nested_3_3_only_1x_evidenced_damage": 10,
+    "nested_3_4": 0,
+    "shared_3_3_all_supported": "not recomputed after min_supported_events=3"
+  },
+  "structural_facts": [
+    "libya-flood is the only flood event: it can never be in A or B under the hazard rule (stays in T)",
+    "nested design: campaign 1 trains on 5 events"
+  ],
+  "change_log": [
+    "2026-12-17: min_supported_events 2 -> 3 after review A (F3): every A/B event must be supported"
+  ]
+}

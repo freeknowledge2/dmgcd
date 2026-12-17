@@ -1,6 +1,6 @@
 {
   "schema": "dmgcd.holdout_manifest/0-draft",
-  "status": "NOT_FROZEN: feasibility audit open (HOLDOUT_FEASIBILITY_REPORT.md). No holdout is selected; no labels have been read.",
+  "status": "NOT_FROZEN: BLOCKER (conditional) for H4 after review C; no holdout adequate yet; no labels read.",
   "selection_rule": "Holdouts are ranked on independence, label quality, class-mapping fidelity, licence and practicality, never on model predictions (D3).",
   "freeze_procedure": [
     "1. owner approves the ranked list and the class mapping (pre-registered, incl. ambiguous classes -> 255 or 1, both reported)",
@@ -9,9 +9,50 @@
     "4. one read per frozen model in phase 'confirmation' (logged)"
   ],
   "candidates": [
-    {"id": "holdout_la2025", "rank": 1, "event": "LA wildfires 2025 (Palisades, Eaton)", "labels": "CAL FIRE DINS", "blocking_unknowns": ["open SAR coverage of the labelled AOI", "pre-event optical source and licence", "point-to-footprint join"]},
-    {"id": "holdout_venezuela2026", "rank": 2, "event": "Venezuela earthquake 2026-06-24", "labels": "CEMS EMSR884", "blocking_unknowns": ["open SAR coverage", "per-class grading counts", "open VHR pre-event optical"]},
-    {"id": "holdout_jamaica2025", "rank": 3, "event": "Hurricane Melissa 2025", "labels": "CEMS EMSR847", "blocking_unknowns": ["open SAR coverage", "building-level grading of western Jamaica"]},
-    {"id": "ood_ext", "rank": 5, "event": "BRIGHT ukraine-conflict, mexico-hurricane, myanmar-hurricane", "labels": "BRIGHT", "blocking_unknowns": ["pre-event optical rebuilt from Google Earth, dates not verifiable, licence = Google terms", "BRIGHT weights trained on it"]}
-  ]
+    {
+      "id": "holdout_la2025",
+      "rank": 1,
+      "event": "LA wildfires 2025 (Palisades, Eaton)",
+      "labels": "CAL FIRE DINS",
+      "blocking_unknowns": [
+        "open SAR coverage of the labelled AOI",
+        "pre-event optical source and licence",
+        "point-to-footprint join",
+        "Bright Challenge 2026 test event: compromised for C1-derived models"
+      ]
+    },
+    {
+      "id": "holdout_venezuela2026",
+      "rank": 2,
+      "event": "Venezuela earthquake 2026-06-24",
+      "labels": "CEMS EMSR884",
+      "blocking_unknowns": [
+        "open SAR coverage",
+        "per-class grading counts",
+        "open VHR pre-event optical",
+        "EMSR884 graded damage inside Capella footprints is very sparse"
+      ]
+    },
+    {
+      "id": "holdout_jamaica2025",
+      "rank": 3,
+      "event": "Hurricane Melissa 2025",
+      "labels": "CEMS EMSR847",
+      "blocking_unknowns": [
+        "open SAR coverage",
+        "building-level grading of western Jamaica"
+      ]
+    },
+    {
+      "id": "ood_ext",
+      "rank": 5,
+      "event": "BRIGHT ukraine-conflict, mexico-hurricane, myanmar-hurricane",
+      "labels": "BRIGHT",
+      "blocking_unknowns": [
+        "pre-event optical rebuilt from Google Earth, dates not verifiable, licence = Google terms",
+        "BRIGHT weights trained on it"
+      ]
+    }
+  ],
+  "policy_key_mapping": "selected holdouts are registered under holdout_primary / holdout_secondary in access_policy.json"
 }

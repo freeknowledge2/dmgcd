@@ -1,33 +1,70 @@
 {
   "schema": "dmgcd.access_policy/1",
-  "note": "Protocol 2.0 access lock (Phase 01 draft). Manifest sha256 values are filled when the manifests are frozen; until then requests that need them fail.",
+  "note": "Protocol 2.0 access lock (Phase 01 draft). Fail-closed: unlisted split names are refused. Manifest sha256 values are filled when manifests are frozen; until then reads that need them fail. Holdout ids in holdout_manifest.json map to holdout_primary / holdout_secondary when the owner selects them.",
   "splits": {
     "fold_B": {
-      "allowed_purposes": ["h1_decision", "h2_decision", "guard_metrics"],
-      "allowed_phases": ["campaign2"],
+      "allowed_purposes": [
+        "h1_decision",
+        "h2_decision",
+        "guard_metrics"
+      ],
+      "allowed_phases": [
+        "campaign2"
+      ],
       "max_reads_per_model": 1,
       "manifest_sha256": null
     },
     "holdout_primary": {
-      "allowed_purposes": ["final_confirmation"],
-      "allowed_phases": ["confirmation"],
+      "allowed_purposes": [
+        "final_confirmation"
+      ],
+      "allowed_phases": [
+        "confirmation"
+      ],
       "max_reads_per_model": 1,
       "manifest_sha256": null,
       "transductive_protocols": []
     },
     "holdout_secondary": {
-      "allowed_purposes": ["final_confirmation"],
-      "allowed_phases": ["confirmation"],
+      "allowed_purposes": [
+        "final_confirmation"
+      ],
+      "allowed_phases": [
+        "confirmation"
+      ],
       "max_reads_per_model": 1,
       "manifest_sha256": null,
       "transductive_protocols": []
     },
     "ood_ext": {
-      "allowed_purposes": ["final_confirmation"],
-      "allowed_phases": ["confirmation"],
+      "allowed_purposes": [
+        "final_confirmation"
+      ],
+      "allowed_phases": [
+        "confirmation"
+      ],
       "max_reads_per_model": 1,
       "manifest_sha256": null,
       "transductive_protocols": []
+    },
+    "ood_test": {
+      "allowed_purposes": [
+        "final_confirmation"
+      ],
+      "allowed_phases": [
+        "confirmation"
+      ],
+      "max_reads_per_model": 1,
+      "manifest_sha256": null,
+      "transductive_protocols": [],
+      "note": "1.x OOD split, historically exposed; listed so it cannot be read silently"
     }
-  }
+  },
+  "unprotected_splits": [
+    "train",
+    "dev_iid",
+    "fold_A",
+    "val_iid",
+    "test_iid"
+  ]
 }

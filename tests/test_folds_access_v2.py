@@ -108,7 +108,8 @@ def test_access_lock_rules(tmp_path: Path) -> None:
     with pytest.raises(DataLeakError):           # adaptation without a registered transductive protocol
         authorize(pol, split="holdout_x", purpose="adaptation", phase="confirmation", model_hash="m3", log_path=log)
     assert len(read_log(log)) == 2
-    assert authorize(pol, split="dev_iid", purpose="monitoring", phase="campaign1", model_hash="m1", log_path=log)["protected"] is False
+    with pytest.raises(DataLeakError):          # fail-closed for unlisted splits
+        authorize(pol, split="dev_iid", purpose="monitoring", phase="campaign1", model_hash="m1", log_path=log)
 
 
 def test_access_lock_manifest_checks(tmp_path: Path) -> None:
@@ -169,3 +170,26 @@ def test_composition_and_folds_cli_end_to_end(tmp_path: Path) -> None:
     bad = tdir / "x_00000002_building_damage.tif"
     tifffile.imwrite(str(bad), np.full((8, 8), 9, dtype=np.uint8))
     assert comp.main(["--targets", str(tdir), "--out", str(tmp_path / "comp2")]) == 3
+
+
+def test_access_lock_fail_closed_close_purpose_and_truncated_log(tmp_path: Path) -> None:
+    from dmgcd.access_lock import close_purpose
+
+    man = tmp_path / "m.json"
+    man.write_text("{}", encoding="utf-8")
+    pol = _policy(tmp_path, file_sha256(man))
+    pol["unprotected_splits"] = ["dev_iid"]
+    log = tmp_path / "access.jsonl"
+    with pytest.raises(DataLeakError):           # typo / unknown split name
+        authorize(pol, split="fold_b", purpose="h1_decision", phase="campaign2", model_hash="m", log_path=log)
+    authorize(pol, split="fold_B", purpose="h1_decision", phase="campaign2", model_hash="m1", log_path=log, manifest_path=man)
+    close_purpose(pol, split="fold_B", purpose="h1_decision", log_path=log, reason="H1 decided: INCONCLUSIVE")
+    with pytest.raises(DataLeakError):           # a new model cannot re-open a closed decision
+        authorize(pol, split="fold_B", purpose="h1_decision", phase="campaign2", model_hash="m2", log_path=log, manifest_path=man)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write('{"split": "fold_B", "purp')    # killed mid-write
+    assert len(read_log(log)) == 2
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('nonsense\n{"a": 1}\n', encoding="utf-8")
+    with pytest.raises(DataIntegrityError):
+        read_log(bad)

@@ -15,7 +15,7 @@ Assignment rule (fixed before any run, uses only data composition, never model r
 1. ``|A| = n_a``, ``|B| = n_b``;
 2. every event in ``A`` has its hazard type present in its training set (``T`` for nested); every event in ``B`` has
    its hazard type present in ``T + A``;
-3. ``A`` and ``B`` each contain at least ``min_supported_events`` events with >= ``min_components`` GT components
+3. ``A`` and ``B`` each contain at least ``min_supported_events`` (default 3 = all) events with >= ``min_components`` GT components
    of damaged or destroyed;
 4. ``A`` and ``B`` each contain at most ``max_large_per_fold`` events from ``large_events``;
 5. the training set of campaign 1 keeps at least ``min_train_tile_share`` of the R-core tiles;
@@ -68,7 +68,7 @@ class FoldRule:
     n_b: int = 3
     design: str = "nested"
     min_components: int = 50
-    min_supported_events: int = 2
+    min_supported_events: int = 3
     large_events: tuple[str, ...] = ("turkey-earthquake", "la_palma-volcano", "morocco-earthquake")
     max_large_per_fold: int = 1
     min_train_tile_share: float = 0.40

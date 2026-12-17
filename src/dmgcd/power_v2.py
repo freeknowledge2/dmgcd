@@ -365,3 +365,39 @@ def summarise_components(components: Mapping[str, Any]) -> str:
             f"delta_macro={components['delta_macro']:.4f}, sigma_macro_x={components['sigma_macro_x']:.4f}, "
             f"sigma_macro_y={components['sigma_macro_y']:.4f}, tau={components['tau']:.4f}, "
             f"within-event seed SD={components['pooled_within_event_seed_sd']:.4f}")
+
+
+GUARD_RULES = ("ni_lower_bound", "point_estimate", "harm_upper_bound")
+
+
+def simulate_joint_pass(spec: SimSpec, *, n_guards: int, guard_sigma: float, guard_rule: str, sesoi: float = 0.03,
+                        ni_margin: float = 0.02, guard_delta: float = 0.0, n_rep: int = 50_000, seed: int = 0) -> dict[str, Any]:
+    """Power of the full H1 PASS rule: primary outcome SUPERIOR_RELEVANT or SUPERIOR_UNCERTAIN_RELEVANCE (L > 0)
+    and every guard passing. Guards are independent, with per-seed SD ``guard_sigma`` and true change ``guard_delta``.
+
+    Guard rules (a guard *fails* when):
+    ``ni_lower_bound``: lower 95% bound of the guard difference <= -margin (non-inferiority must be shown);
+    ``point_estimate``: guard point estimate < -margin;
+    ``harm_upper_bound``: upper 95% bound < -margin (harm larger than the margin is demonstrated).
+    """
+    spec.check()
+    if guard_rule not in GUARD_RULES:
+        raise DataIntegrityError(f"guard_rule must be one of {GUARD_RULES}, got {guard_rule!r}", context={})
+    rng = np.random.default_rng(seed)
+    n = spec.n_seeds
+    mx = rng.normal(spec.delta, spec.sigma_macro, size=(n_rep, n))
+    my = rng.normal(0.0, spec.sigma_macro, size=(n_rep, n))
+    _, lo, _ = welch_interval(mx, my, alpha=spec.alpha)
+    ok = lo > 0
+    for _ in range(n_guards):
+        gx = rng.normal(guard_delta, guard_sigma, size=(n_rep, n))
+        gy = rng.normal(0.0, guard_sigma, size=(n_rep, n))
+        est, glo, ghi = welch_interval(gx, gy, alpha=spec.alpha)
+        if guard_rule == "ni_lower_bound":
+            ok &= glo > -ni_margin
+        elif guard_rule == "point_estimate":
+            ok &= est >= -ni_margin
+        else:
+            ok &= ghi >= -ni_margin
+    return {"spec": spec.__dict__, "n_guards": n_guards, "guard_sigma": guard_sigma, "guard_rule": guard_rule,
+            "guard_delta": guard_delta, "p_pass": float(ok.mean())}

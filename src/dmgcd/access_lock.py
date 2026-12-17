@@ -4,7 +4,13 @@ Every evaluation of a 2.0 model calls :func:`authorize` before it reads labels o
 (``configs/v2/access_policy.json``) lists protected splits (decision fold ``B``, external holdouts) with the
 purposes and phases in which access is allowed and the sha256 of their manifests. Denied requests raise
 :class:`~dmgcd.errors.DataLeakError` (exit code 3). Allowed requests are appended to a JSON-lines access log; a
-holdout can be read once per frozen model (``max_reads_per_model``), so a repeated disclosure is refused.
+holdout can be read once per frozen model (``max_reads_per_model``), so a repeated disclosure is refused. A decision
+can be closed (:func:`close_purpose`), after which the split is never read again for that purpose. Split names not
+listed in the policy are refused (fail-closed) unless they appear in ``unprotected_splits``.
+
+Limits: the log must live on persistent storage (on Kaggle a dataset version or the output of the decision session
+copied back by the CLI, never only ``/kaggle/working`` of one session); concurrent writers are not locked, so the
+decision step runs in one process.
 
 Never allowed on protected splits: ``checkpoint_selection``, ``hparam_selection``, ``calibration``,
 ``threshold_tuning``, ``architecture_selection``, ``adaptation`` (unless the policy names a registered transductive
@@ -23,7 +29,7 @@ from typing import Any, Mapping
 
 from dmgcd.errors import DataIntegrityError, DataLeakError
 
-__all__ = ["FORBIDDEN_PURPOSES", "load_policy", "policy_sha256", "file_sha256", "authorize", "read_log"]
+__all__ = ["FORBIDDEN_PURPOSES", "load_policy", "policy_sha256", "file_sha256", "authorize", "close_purpose", "read_log"]
 
 FORBIDDEN_PURPOSES = ("checkpoint_selection", "hparam_selection", "calibration", "threshold_tuning",
                       "architecture_selection", "adaptation")
@@ -62,10 +68,38 @@ def load_policy(path: Path) -> dict[str, Any]:
 
 
 def read_log(log_path: Path) -> list[dict[str, Any]]:
-    """Entries of the JSON-lines access log (empty when the file does not exist)."""
+    """Entries of the JSON-lines access log (empty when the file does not exist).
+
+    A truncated **last** line (process killed while appending) is ignored, because its request never completed; a
+    malformed line anywhere else means the log was edited and raises.
+
+    Raises:
+        DataIntegrityError: a malformed line before the last one.
+    """
     if not log_path.is_file():
         return []
-    return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    out: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            if i == len(lines) - 1:
+                break
+            raise DataIntegrityError(f"access log {log_path} line {i + 1} is not valid JSON", context={"path": str(log_path)}) from exc
+    return out
+
+
+def close_purpose(policy: Mapping[str, Any], *, split: str, purpose: str, log_path: Path, reason: str) -> dict[str, Any]:
+    """Record that a decision on ``split`` for ``purpose`` is final; later :func:`authorize` calls for it are refused.
+
+    Used after an H1/H2 decision (whatever its outcome, INCONCLUSIVE included), so that fold B cannot be re-read for
+    the same hypothesis in a later campaign.
+    """
+    entry = {"split": split, "purpose": purpose, "event": "closed", "reason": reason, "policy_sha256": policy_sha256(policy),
+             "time_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
+    _append(log_path, entry)
+    return entry
 
 
 def _append(log_path: Path, entry: Mapping[str, Any]) -> None:
@@ -99,9 +133,16 @@ def authorize(policy: Mapping[str, Any], *, split: str, purpose: str, phase: str
                              "policy_sha256": policy_sha256(policy),
                              "time_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
     if spec is None:
-        entry["protected"] = False
-        return entry
+        if split in policy.get("unprotected_splits", []):
+            entry["protected"] = False
+            return entry
+        raise DataLeakError(f"split {split!r} is not listed in the access policy (fail-closed); listed: "
+                            f"{sorted(policy['splits'])} protected, {policy.get('unprotected_splits', [])} unprotected",
+                            context={"split": split})
     entry["protected"] = True
+    if any(e.get("event") == "closed" and e.get("split") == split and e.get("purpose") == purpose for e in read_log(log_path)):
+        raise DataLeakError(f"decision {purpose!r} on {split!r} is closed; re-reading it is not allowed",
+                            context={"split": split, "purpose": purpose})
     if purpose in FORBIDDEN_PURPOSES:
         allowed_adapt = purpose == "adaptation" and protocol_id is not None and protocol_id in spec.get("transductive_protocols", [])
         if not allowed_adapt:

@@ -134,3 +134,15 @@ def test_mde_from_curve() -> None:
 def test_simspec_validation() -> None:
     with pytest.raises(DataIntegrityError):
         SimSpec(delta=0.0, n_seeds=1, sigma_macro=0.02).check()
+
+
+def test_joint_pass_guard_rules() -> None:
+    from dmgcd.power_v2 import simulate_joint_pass
+
+    spec = SimSpec(delta=0.03, n_seeds=5, sigma_macro=0.025)
+    strict = simulate_joint_pass(spec, n_guards=5, guard_sigma=0.025, guard_rule="ni_lower_bound", n_rep=20000)["p_pass"]
+    point = simulate_joint_pass(spec, n_guards=5, guard_sigma=0.025, guard_rule="point_estimate", n_rep=20000)["p_pass"]
+    harmed = simulate_joint_pass(spec, n_guards=2, guard_sigma=0.01, guard_rule="point_estimate", guard_delta=-0.04, n_rep=20000)["p_pass"]
+    assert strict < 0.01 < point and harmed < 0.01
+    with pytest.raises(DataIntegrityError):
+        simulate_joint_pass(spec, n_guards=1, guard_sigma=0.01, guard_rule="nope")
