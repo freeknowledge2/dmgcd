@@ -1,0 +1,24 @@
+# Pretrained encoder weights approved for DMGCD 2.0 campaign I (research track). The trainer refuses encoder files
+# whose entry is missing, and the fetch tool refuses files whose sha256 does not start with sha256_prefix (when
+# given). Full sha256 values are recorded by tools/research_v2/fetch_weights.py in weights_fetch.json and copied into
+# the campaign configs (encoder_weights_sha256).
+schema: dmgcd.weights_registry_v2/1
+weights:
+  timm_resnet34_a1_in1k:
+    used_by: [dual_r34_unet]
+    source: "timm/resnet34.a1_in1k (Hugging Face Hub, via timm.create_model(pretrained=True))"
+    license: "Apache-2.0 (timm model card)"
+    training_data: "ImageNet-1k (ImageNet terms of access: research / non-commercial)"
+    contamination_vs_bright: "none known (CONTAMINATION_MATRIX, Phase 01)"
+    registry_id: timm_imagenet_weights
+    research_ok: true
+    sha256_prefix: null
+  torchvision_swin_t_imagenet1k_v1:
+    used_by: [damageformer]
+    source: "https://download.pytorch.org/models/swin_t-704ceda3.pth (torchvision Swin_T_Weights.IMAGENET1K_V1)"
+    license: "BSD-3-Clause (torchvision code); weights trained on ImageNet-1k (ImageNet terms: research / non-commercial)"
+    training_data: "ImageNet-1k"
+    contamination_vs_bright: "none known"
+    registry_id: null
+    research_ok: true
+    sha256_prefix: "704ceda3"   # torchvision file names carry the first 8 hex digits of the file's sha256

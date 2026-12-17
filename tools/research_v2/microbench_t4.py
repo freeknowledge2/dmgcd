@@ -57,7 +57,7 @@ def build(name: str) -> tuple[torch.nn.Module, str]:
 
 def _loss(out: Any, target: torch.Tensor, official: bool = False) -> torch.Tensor:
     if official and not isinstance(out, dict):
-        from dmgcd.v2.train_b0 import loss_fn
+        from dmgcd.v2.train import loss_fn
 
         return loss_fn(out, target, 0.75)
     if isinstance(out, dict):

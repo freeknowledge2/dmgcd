@@ -1,0 +1,58 @@
+{
+ "schema": "dmgcd.fold_prereg_v2/1",
+ "status": "PENDING_OWNER_APPROVAL",
+ "purpose": "Pre-registration of the event-fold draw of DMGCD 2.0 (P02-3). Frozen and approved by the owner BEFORE the draw; the freeze tool refuses to draw unless status is APPROVED and every sha256 below still matches.",
+ "algorithm": {
+  "module": "src/dmgcd/folds_v2.py",
+  "function": "assign_folds",
+  "code_sha256": "f38a40ca30c81d0b7cf49fc503f466043aa120c5ea0c89f9b3de347b9284339d",
+  "procedure": "enumerate all (A, B) pairs of R-core events in canonical (sorted) order, keep those satisfying every admissibility criterion, draw ONE index with numpy.random.default_rng(seed).integers(n_valid)"
+ },
+ "seed": 20261216,
+ "rule": {
+  "n_a": 3,
+  "n_b": 3,
+  "design": "nested",
+  "min_components": 50,
+  "min_supported_events": 3,
+  "large_events": [
+   "turkey-earthquake",
+   "la_palma-volcano",
+   "morocco-earthquake"
+  ],
+  "max_large_per_fold": 1,
+  "min_train_tile_share": 0.4,
+  "min_hazards_per_fold": 2,
+  "seed": 20261216,
+  "excluded_from_eval": []
+ },
+ "admissibility_criteria": [
+  "|A| = 3, |B| = 3, T = remaining 5 R-core events (nested design: B absent from campaign I)",
+  "every A event has its hazard type in T; every B event has its hazard type in T + A",
+  "A and B each contain >= 3 events with >= 50 GT components (4-connected) of damaged or destroyed",
+  "A and B each contain <= 1 of turkey-earthquake, la_palma-volcano, morocco-earthquake",
+  "T keeps >= 40 % of the R-core tiles",
+  "A and B each contain >= 2 hazard types"
+ ],
+ "grouping_unit": "event (whole disaster event; all tiles of an event go to one fold). No spatial buffer is needed between folds because folds never share an event; cross-event geographic overlap of footprints and cross-event near-duplicate pre images are checked after the draw and make the freeze FAIL (no re-draw).",
+ "dataset_version": "DATASET_MANIFEST.json produced by K01 (tools/research_v2/prepare_bright_v2.py --extract) from HF Kullervo/BRIGHT @ 46f202d9520cb0844a6ca4679d016d0d27a6d58c, R-core only; its sha256 is recorded in the frozen folds record. Composition (input of the draw) uses only masks: tiles per event, GT components of damaged and destroyed, hazard.",
+ "inputs_allowed": "composition.csv from the K01 manifest only. No model predictions, no metrics of any run, no history of DMGCD 1.x results.",
+ "redraw_rules": [
+  "exactly one draw; the seed is never changed after this file is approved",
+  "0 valid partitions -> STOP (exit 3, verdict BLOCKED); the rule may only be revised in a new version of this file approved by the owner, with the reason recorded, before any further draw",
+  "post-draw checks (cross-fold geographic overlap, cross-fold near-duplicates, manifest integrity) failing -> STOP and report; no re-draw, owner decides",
+  "re-running the tool on the same manifest must reproduce the same draw bit for bit; a different existing record in the output directory is an error",
+  "fold-B labels and per-class statistics are written only to a sealed file (sha256 in the report), never printed"
+ ],
+ "known_limitations": [
+  "all 11 R-core events were used in DMGCD 1.x development (train / val / ood_test) and in the published BRIGHT benchmark; fold B is therefore not independent of the 1.0 history (internal evidence only)",
+  "libya-flood is the only flood event and always stays in T"
+ ],
+ "amendments_document": "docs/research_v2/PROTOCOL_AMENDMENTS_A1_A3.md",
+ "approval": {
+  "approved_by": null,
+  "approved_at": null,
+  "core_sha256": null,
+  "amendments_sha256": null
+ }
+}

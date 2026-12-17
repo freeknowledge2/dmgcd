@@ -12,9 +12,9 @@ import pytest
 import torch
 import yaml
 
-from bright_raw_synth import make_bright_raw
+from bright_raw_synth import lock_dataset, make_bright_raw
 from dmgcd.v2.budget import summarise_budget_log
-from dmgcd.v2.train_b0 import load_config, loss_fn
+from dmgcd.v2.train import load_config, loss_fn
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +36,8 @@ def _setup(tmp: Path, events: dict[str, int] | None = None, **cfg_over: object) 
     train = [i for i in ids if i not in val]
     (tmp / "train.txt").write_text("\n".join(train), encoding="utf-8")
     (tmp / "val.txt").write_text("\n".join(val), encoding="utf-8")
-    cfg = {"data_root": str(data), "train_list": str(tmp / "train.txt"), "val_list": str(tmp / "val.txt"), "crop": 64,
+    lock = lock_dataset(data, {"fold_T": (tmp / "train.txt", "train"), "fold_A": (tmp / "val.txt", "selection")}, tmp / "lock.json")
+    cfg = {"dataset_lock": str(lock), "data_root": str(data), "train_list": str(tmp / "train.txt"), "val_list": str(tmp / "val.txt"), "crop": 64,
            "global_batch": 2, "max_steps": 6, "eval_every_steps": 3, "seed": 7, "min_components": 1, "keep_best_val": False}
     pol = json.loads((ROOT / "configs" / "v2" / "access_policy.json").read_text(encoding="utf-8"))
     pol["protected_events"]["fold_B"] = ["noto-earthquake"]  # frozen test composition
@@ -50,7 +51,7 @@ def _setup(tmp: Path, events: dict[str, int] | None = None, **cfg_over: object) 
 
 def _run(cfg: Path, run_dir: Path, *extra: str, nproc: int = 1) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "OMP_NUM_THREADS": "1"}
-    base = ["-m", "dmgcd.v2.train_b0", "--config", str(cfg), "--run-dir", str(run_dir), "--device", "cpu",
+    base = ["-m", "dmgcd.v2.train", "--config", str(cfg), "--run-dir", str(run_dir), "--device", "cpu",
             "--num-workers", "0", "--access-log", str(run_dir.parent / "access.jsonl"), *extra]
     cmd = [sys.executable, *base] if nproc == 1 else [sys.executable, "-m", "torch.distributed.run", "--standalone",
                                                       "--nproc_per_node", str(nproc), *base]
@@ -162,3 +163,88 @@ def test_ddp_frequent_periodic_checkpoints_do_not_deadlock(tmp_path: Path) -> No
     assert env_timeout.returncode == 0, env_timeout.stderr[-3000:]
     log = [json.loads(x) for x in (tmp_path / "run" / "budget_log.jsonl").read_text().splitlines()]
     assert sum(r["event"] == "checkpoint" and r.get("reason") == "periodic" for r in log) >= 3
+
+
+def test_m1_micro_batches_extension_and_manifest(tmp_path: Path) -> None:
+    """M1 trains through the shared loop with gradient accumulation; max_steps may grow on resume (recorded), not shrink."""
+    cfg = _setup(tmp_path, model="dual_r34_unet", micro_batch=1, max_steps=3, eval_every_steps=3)
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 0, r.stderr[-3000:]
+    man = json.loads((tmp_path / "run" / "run_manifest.json").read_text(encoding="utf-8"))
+    assert man["model"] == "dual_r34_unet" and man["micro_batch"] == 1 and man["accum_steps"] == 2
+    assert man["parameters"]["total"] == man["parameters"]["trainable"] > 40_000_000
+    assert man["dataset_lock"]["train_list"]["name"] == "fold_T" and man["dataset_lock"]["files_verified"] > 0
+    ext = _run(cfg, tmp_path / "run", "--set", "max_steps=5")
+    assert ext.returncode == 0, ext.stderr[-3000:]
+    ck = torch.load(tmp_path / "run" / "last.pt", map_location="cpu", weights_only=False)
+    assert ck["step"] == 5 and ck["extensions"] == [{"at_step": 3, "max_steps_from": 3, "max_steps_to": 5}]
+    shrink = _run(cfg, tmp_path / "run", "--set", "max_steps=4")
+    assert shrink.returncode == 6, shrink.stderr[-2000:]
+
+
+def test_dataset_lock_refusals(tmp_path: Path) -> None:
+    cfg_path = _setup(tmp_path, max_steps=1, eval_every_steps=0)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+
+    def run_with(name: str, **over: object) -> int:
+        p = tmp_path / f"{name}.yaml"
+        p.write_text(yaml.safe_dump({**cfg, **over}), encoding="utf-8")
+        return _run(p, tmp_path / name).returncode
+
+    assert run_with("nolock", dataset_lock=None) == 3
+    lock = json.loads(Path(cfg["dataset_lock"]).read_text(encoding="utf-8"))
+    for entry in lock["lists"].values():
+        if entry["name"] == "fold_A":
+            entry["role"] = "decision"  # the validation list declared as the locked decision fold
+    (tmp_path / "lock_dec.json").write_text(json.dumps(lock), encoding="utf-8")
+    assert run_with("decision", dataset_lock=str(tmp_path / "lock_dec.json")) == 3
+    assert run_with("swapped", train_list=cfg["val_list"], val_list=cfg["train_list"]) == 3  # roles do not match
+    (tmp_path / "other.txt").write_text("turkey-earthquake_00000001\n", encoding="utf-8")
+    assert run_with("unlisted", train_list=str(tmp_path / "other.txt")) == 3
+    lock["status"] = "DRAFT"
+    (tmp_path / "lock_draft.json").write_text(json.dumps(lock), encoding="utf-8")
+    assert run_with("draft", dataset_lock=str(tmp_path / "lock_draft.json")) == 3
+    tif = next((Path(cfg["data_root"]) / "target").glob("*.tif"))
+    man = Path(cfg["data_root"]) / "DATASET_MANIFEST.json"
+    man.write_text(man.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert run_with("manifest") == 3
+    assert tif.is_file()
+
+
+def test_tampered_file_detected(tmp_path: Path) -> None:
+    cfg_path = _setup(tmp_path, max_steps=1, eval_every_steps=0, verify_files=1000)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    tif = sorted((Path(cfg["data_root"]) / "post-event").glob("*.tif"))[0]
+    tif.write_bytes(tif.read_bytes()[:-1] + b"\x00")
+    r = _run(cfg_path, tmp_path / "run")
+    assert r.returncode == 3, r.stderr[-2000:]
+
+
+def test_pretrained_weights_need_registry_and_sha(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path, model="dual_r34_unet", encoder_weights=str(tmp_path / "w.pth"), max_steps=1)
+    r = _run(cfg, tmp_path / "run")
+    assert r.returncode == 6, r.stderr[-2000:]  # encoder_weights without encoder_weights_sha256
+    cfg2 = _setup(tmp_path / "b", model="damageformer", encoder_weights=str(tmp_path / "w.pth"),
+                  encoder_weights_sha256="ab" * 32, max_steps=1)
+    r2 = _run(cfg2, tmp_path / "run2")
+    assert r2.returncode == 6, r2.stderr[-2000:]  # sha256 does not start with the registered 704ceda3 prefix
+
+
+@pytest.mark.slow
+def test_m1_ddp_gloo_resume_equals_uninterrupted(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path, model="dual_r34_unet", micro_batch=1, eval_every_steps=0, max_steps=4, sync_bn=False)
+    full = _run(cfg, tmp_path / "full", nproc=2)
+    assert full.returncode == 0, full.stderr[-3000:]
+    part = _run(cfg, tmp_path / "part", "--debug-signal-at-step", "2", nproc=2)
+    assert part.returncode == 0, part.stderr[-3000:]
+    res = _run(cfg, tmp_path / "part", nproc=2)
+    assert res.returncode == 0, res.stderr[-3000:]
+    _assert_equal_ckpt(tmp_path / "full" / "last.pt", tmp_path / "part" / "last.pt")
+
+
+@pytest.mark.slow
+def test_m2_ddp_gloo_smoke(tmp_path: Path) -> None:
+    """DamageFormer under DDP: frozen unused Swin parameters must not stall gradient reduction."""
+    cfg = _setup(tmp_path, model="damageformer", eval_every_steps=2, max_steps=2)
+    r = _run(cfg, tmp_path / "run", nproc=2)
+    assert r.returncode == 0, r.stderr[-3000:]

@@ -16,7 +16,7 @@ from bright_raw_synth import make_bright_raw
 from dmgcd.access_lock import exclusive_log
 from dmgcd.errors import DataLeakError
 from dmgcd.metrics_v2 import EventAccumulator, event_table, macro_summary
-from dmgcd.models.bright_unet import BrightUNet
+from dmgcd.v2.models import BrightUNetV2
 from dmgcd.v2.evaluate import summarise, tile_record
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +56,7 @@ def _fixture(tmp: Path) -> tuple[Path, Path]:
     (tmp / "val.txt").write_text("\n".join(ids), encoding="utf-8")  # 5 tiles: odd count across 2 ranks
     torch.manual_seed(0)
     ck = tmp / "ck.pt"
-    torch.save({"model": BrightUNet().state_dict(), "config_hash": "testhash", "step": 0}, ck)
+    torch.save({"model": BrightUNetV2().state_dict(), "config": {"model": "bright_unet"}, "config_hash": "testhash", "step": 0}, ck)
     pol = json.loads((ROOT / "configs" / "v2" / "access_policy.json").read_text(encoding="utf-8"))
     pol["protected_events"]["fold_B"] = ["haiti-earthquake"]
     (tmp / "policy.json").write_text(json.dumps(pol), encoding="utf-8")

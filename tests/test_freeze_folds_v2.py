@@ -1,0 +1,138 @@
+"""CPU tests of the fold pre-registration gate and the single frozen draw (tools/research_v2/freeze_folds_v2.py)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bright_synth import make_synth_bright
+from dmgcd.io_utils import sha256_file
+from test_prepare_bright_v2 import _events, _run as _prepare
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _repo_copy(tmp: Path, *, approve: bool, **rule_over: object) -> Path:
+    """Minimal repo tree (prereg, fold code, amendments) so the approval and sha checks run on a test rule."""
+    root = tmp / "repo"
+    (root / "configs" / "v2").mkdir(parents=True)
+    (root / "src" / "dmgcd").mkdir(parents=True)
+    (root / "docs" / "research_v2").mkdir(parents=True)
+    shutil.copy(ROOT / "src" / "dmgcd" / "folds_v2.py", root / "src" / "dmgcd" / "folds_v2.py")
+    (root / "docs" / "research_v2" / "PROTOCOL_AMENDMENTS_A1_A3.md").write_text("# test amendments\n", encoding="utf-8")
+    doc = json.loads((ROOT / "configs" / "v2" / "fold_assignment_prereg.json").read_text(encoding="utf-8"))
+    assert doc["status"] == "PENDING_OWNER_APPROVAL"  # the repository copy is never pre-approved by the agent
+    doc["rule"].update(rule_over)
+    p = root / "configs" / "v2" / "fold_assignment_prereg.json"
+    p.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    if approve:
+        r = _tool("approve_prereg.py", "--approver", "test-owner", "--prereg", str(p), "--out", str(tmp / "approve"))
+        assert r.returncode == 0, r.stderr[-2000:]
+    return p
+
+
+def _tool(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    return subprocess.run([sys.executable, str(ROOT / "tools" / "research_v2" / name), *args], capture_output=True, text=True,
+                          env=env, timeout=600, cwd=ROOT)
+
+
+@pytest.fixture(scope="module")
+def k01(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    tmp = tmp_path_factory.mktemp("k01")
+    sb = make_synth_bright(tmp / "src", _events(), seed=4)
+    out = tmp / "bright_v2"
+    r = _prepare(sb.config_path, out, "--extract", zip_dir=sb.zip_dir)
+    assert r.returncode == 0, r.stderr[-3000:]
+    rep = tmp / "stage_report.json"
+    rep.write_text(json.dumps({"stage": "K01", "verdict": "PASS", "manifest_sha256": sha256_file(out / "DATASET_MANIFEST.json")}))
+    return out, rep
+
+
+def _freeze(prereg: Path, data: Path, rep: Path, out: Path) -> subprocess.CompletedProcess[str]:
+    return _tool("freeze_folds_v2.py", "--data-root", str(data), "--k01-report", str(rep), "--out", str(out), "--prereg", str(prereg))
+
+
+def test_unapproved_prereg_blocks_draw(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    p = _repo_copy(tmp_path, approve=False, min_components=1)
+    r = _freeze(p, *k01, tmp_path / "out")
+    assert r.returncode == 3 and not (tmp_path / "out" / "fold_B.txt").exists(), r.stderr[-2000:]
+
+
+def test_edit_after_approval_blocks_draw(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    doc = json.loads(p.read_text())
+    doc["seed"] = doc["rule"]["seed"] = 1  # a re-draw attempt through a new seed
+    p.write_text(json.dumps(doc))
+    assert _freeze(p, *k01, tmp_path / "out").returncode == 3
+    p2 = _repo_copy(tmp_path / "b", approve=True, min_components=1)
+    (p2.parents[2] / "docs" / "research_v2" / "PROTOCOL_AMENDMENTS_A1_A3.md").write_text("# changed\n")
+    assert _freeze(p2, *k01, tmp_path / "out2").returncode == 3
+
+
+def test_k01_not_pass_blocks_draw(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    bad = tmp_path / "k01_fail.json"
+    bad.write_text(json.dumps({**json.loads(k01[1].read_text()), "verdict": "FAIL"}))
+    assert _freeze(p, k01[0], bad, tmp_path / "out").returncode == 3
+
+
+def test_single_draw_frozen_and_lock_usable(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    out = tmp_path / "folds"
+    r = _freeze(p, *k01, out)
+    assert r.returncode == 0, r.stderr[-3000:]
+    rec = json.loads((out / "folds_v2_frozen.json").read_text())
+    assert rec["status"] == "FROZEN" and rec["post_draw_checks"]["disjoint_events"] and "libya-flood" in rec["T"]
+    lists = {f: (out / f"fold_{f}.txt").read_text().split() for f in "TAB"}
+    assert sum(map(len, lists.values())) == 22 and not set(lists["A"]) & set(lists["B"])
+    lock = json.loads((out / "dataset_lock.json").read_text())
+    assert sorted(e["role"] for e in lock["lists"].values()) == ["decision", "selection", "train"]
+    pol = json.loads((out / "access_policy_frozen.json").read_text())
+    assert pol["protected_events"]["fold_B"] == sorted(rec["B"])
+    rep = json.loads((out / "report.json").read_text())
+    assert "fold_B_sealed_stats_sha256" in rep["details"] and "B" not in rep["details"]["stats_TA"]
+    again = _freeze(p, *k01, out)
+    assert again.returncode == 3  # never replaced
+    assert "reproduced identically" in json.loads((out / "report.json").read_text())["message"]
+    # the same inputs in a fresh directory reproduce the draw bit for bit
+    r2 = _freeze(p, *k01, tmp_path / "folds2")
+    assert r2.returncode == 0
+    assert (tmp_path / "folds2" / "fold_B.txt").read_bytes() == (out / "fold_B.txt").read_bytes()
+
+
+def test_zero_valid_partitions_stops(tmp_path: Path, k01: tuple[Path, Path]) -> None:
+    p = _repo_copy(tmp_path, approve=True, min_components=10_000)
+    r = _freeze(p, *k01, tmp_path / "out")
+    assert r.returncode == 3 and not (tmp_path / "out" / "fold_T.txt").exists(), r.stderr[-2000:]
+
+
+def test_cross_fold_near_duplicate_fails_without_redraw(tmp_path: Path) -> None:
+    import numpy as np
+
+    same = np.random.default_rng(0).integers(0, 256, (3, 64, 64), dtype=np.uint8)
+
+    def mutate(kind: str, raw_id: str, item: dict) -> None:  # noqa: ANN001 - synth hook
+        if kind == "pre" and raw_id.endswith("_00000001"):
+            item["arr"] = same  # the same scene in every event -> some pair necessarily crosses folds
+
+    sb = make_synth_bright(tmp_path / "src", _events(), seed=5, mutate=mutate)
+    data = tmp_path / "bright_v2"
+    assert _prepare(sb.config_path, data, "--extract", zip_dir=sb.zip_dir).returncode == 0
+    man = json.loads((data / "DATASET_MANIFEST.json").read_text())
+    identical = [d for d in man["validation"]["cross_event_near_duplicates"] if d[0].endswith("_00000001") and d[1].endswith("_00000001")]
+    assert len(identical) == 55 and all(d[2] == 0.0 for d in identical)  # C(11, 2) confirmed pairs
+    rep = tmp_path / "k01.json"
+    rep.write_text(json.dumps({"verdict": "PASS", "manifest_sha256": sha256_file(data / "DATASET_MANIFEST.json")}))
+    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    r = _freeze(p, data, rep, tmp_path / "out")
+    assert r.returncode == 3, r.stderr[-2000:]
+    rec = json.loads((tmp_path / "out" / "folds_v2_frozen.json").read_text())
+    assert rec["status"] == "FAILED_POST_DRAW_CHECKS" and not (tmp_path / "out" / "dataset_lock.json").exists()
+    assert _freeze(p, data, rep, tmp_path / "out").returncode == 3  # the failed draw is kept, never re-drawn

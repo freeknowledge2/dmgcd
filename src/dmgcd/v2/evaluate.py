@@ -8,7 +8,7 @@ CSV (counts only, never pixel predictions).
 
 Under DDP each rank evaluates tiles ``rank::world_size`` (no padding, so no tile is counted twice).
 
-CLI (checkpoint written by :mod:`dmgcd.v2.train_b0`)::
+CLI (checkpoint written by :mod:`dmgcd.v2.train`)::
 
     python -m dmgcd.v2.evaluate --checkpoint RUN/last.pt --data-root BRIGHT --split-list val.txt --split-name val_iid \
         --purpose monitoring --phase campaign1 --access-log LOG.jsonl --out RUN/eval_val_last
@@ -32,18 +32,25 @@ from dmgcd.access_lock import authorize, check_events, file_sha256, load_policy
 from dmgcd.errors import CliResult, DataIntegrityError, cli_entry
 from dmgcd.io_utils import atomic_write_json, atomic_write_text
 from dmgcd.metrics_v2 import EventAccumulator, component_counts, confusion_from_arrays, event_table, macro_summary, object_confusion
-from dmgcd.models.bright_unet import BrightUNet, bright_input
+from dmgcd.models.bright_unet import bright_input
+from dmgcd.v2.models import build_model
 from dmgcd.platform_utils import project_root
 from dmgcd.v2.data import BrightRawDataset, event_of, read_id_list
 from dmgcd.v2.dist import DistInfo, all_gather_objects, destroy, init_from_env
 
-__all__ = ["COUNT_COLUMNS", "tile_record", "evaluate", "aggregate_records", "summarise", "records_to_csv", "bright_predict"]
+__all__ = ["COUNT_COLUMNS", "tile_record", "evaluate", "aggregate_records", "summarise", "records_to_csv", "bright_predict", "v2_predict"]
 
 log = logging.getLogger(__name__)
 
 COUNT_COLUMNS = [f"c{g}{p}" for g in range(4) for p in range(4)]
 OBJ_COLUMNS = [f"o{g}{p}" for g in range(4) for p in range(4)]
 PredictFn = Callable[[torch.nn.Module, dict[str, torch.Tensor]], torch.Tensor]
+
+
+def v2_predict(model: torch.nn.Module, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
+    """``dmg`` logits ``(B,4,H,W)`` of any :mod:`dmgcd.v2.models` model (FP16 autocast on CUDA, FP32 on CPU)."""
+    with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=batch["pre"].device.type == "cuda"):
+        return model(batch["pre"], batch["post"])["dmg"]
 
 
 def bright_predict(model: torch.nn.Module, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
@@ -67,7 +74,7 @@ def tile_record(tile_id: str, event: str, gt: np.ndarray, pred: np.ndarray) -> d
 
 @torch.inference_mode()
 def evaluate(model: torch.nn.Module, dataset: BrightRawDataset, device: torch.device, info: DistInfo, *,
-             predict: PredictFn = bright_predict, batch_size: int = 4, num_workers: int = 2) -> list[dict[str, Any]]:
+             predict: PredictFn = v2_predict, batch_size: int = 4, num_workers: int = 2) -> list[dict[str, Any]]:
     """Per-tile records of ``dataset`` gathered from all ranks, sorted by tile id (identical on every rank).
 
     The model is put in eval mode and restored to its previous mode afterwards.
@@ -158,7 +165,7 @@ def main(argv: list[str] | None = None) -> CliResult:
             entry = authorize(policy, split=a.split_name, purpose=a.purpose, phase=a.phase,
                               model_hash=model_hash, log_path=a.access_log, manifest_path=a.manifest)
         entry = all_gather_objects(entry, info)[0]
-        model = BrightUNet()
+        model = build_model({**ck["config"], "encoder_weights": None})  # weights come from the checkpoint itself
         model.load_state_dict(ck["model"], strict=True)
         model = model.to(device).to(memory_format=torch.channels_last)
         ds = BrightRawDataset(a.data_root, ids, train=False)

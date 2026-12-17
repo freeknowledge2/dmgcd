@@ -31,3 +31,18 @@ def make_bright_raw(root: Path, events: dict[str, int], *, size: int = 96, seed:
             tifffile.imwrite(root / "target" / f"{tid}_building_damage.tif", mask)
             ids.append(tid)
     return ids
+
+
+def lock_dataset(root: Path, lists: dict[str, tuple[Path, str]], lock_path: Path) -> Path:
+    """Write a ``DATASET_MANIFEST.json`` for ``root`` and a FROZEN dataset lock covering ``lists`` (name -> (path, role))."""
+    from dmgcd.v2.manifest import build_lock, write_lock, write_manifest
+
+    from dmgcd.v2.data import event_of
+
+    tiles = sorted({p.name[: -len("_building_damage.tif")] for p in (root / "target").glob("*_building_damage.tif")})
+    _, msha = write_manifest(root, source={"repo": "synthetic", "revision": "test"},
+                             events={e: {"license": "synthetic"} for e in sorted({event_of(t) for t in tiles})},
+                             tiles=[{"tile_id": t, "event": event_of(t)} for t in tiles], validation={"ok": True})
+    write_lock(lock_path, build_lock(manifest_sha256=msha, lists=lists, folds_doc_sha256=None, prereg_sha256=None,
+                                     note="synthetic test lock"))
+    return lock_path

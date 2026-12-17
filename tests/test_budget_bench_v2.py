@@ -82,7 +82,7 @@ def test_loader_bench_and_rcore_config(tmp_path: Path) -> None:
     from bright_raw_synth import make_bright_raw
     from dmgcd.licenses import validate_track
     from dmgcd.v2.data import event_of, read_id_list
-    from dmgcd.v2.train_b0 import _check_event_sources, _filter_ids, load_config
+    from dmgcd.v2.train import _check_event_sources, _filter_ids, load_config
 
     ids = make_bright_raw(tmp_path / "b", {"turkey-earthquake": 2}, size=96)
     (tmp_path / "l.txt").write_text("\n".join(ids), encoding="utf-8")

@@ -1,4 +1,9 @@
-"""B-REDUCED trainer: the official BRIGHT UNet recipe at reduced compute, hardened for Kaggle sessions.
+"""Unified DMGCD 2.0 trainer for campaign I: B-REDUCED (official UNet), M1 (dual ResNet-34) and M2 (DamageFormer).
+
+All three models share this loop, data, sampler, augmentation, optimizer (AdamW, constant lr), precision (FP16
+autocast + GradScaler on CUDA), checkpointing, access control, dataset lock and evaluation; only the model, its
+pretrained encoder file and (for DamageFormer) the upstream auxiliary building loss differ (``dmgcd.v2.models``).
+Section below: the B-REDUCED recipe and the Kaggle hardening, which apply to every model.
 
 Recipe (``bda_benchmark/script/standard_ML/train_UNet.py`` @59269142): UNet from scratch, input ``cat(RGB, SAR x3)``
 with ImageNet normalisation on the 0..255 scale, loss ``CE + 0.75 * Lovasz-softmax(softmax(logits), ignore=255)``,
@@ -12,11 +17,11 @@ pixel-pooled mIoU over the whole val set, so best_val.pt only approximates the o
 
 Kaggle hardening: ``last.pt`` every ``ckpt_every_min`` (<= 15) minutes, at every evaluation, on SIGINT/SIGTERM/
 SIGBREAK and when ``--time-budget-h`` is reached; ``--resume auto`` continues from ``last.pt`` with the same samples,
-augmentations and RNG states (bitwise identical to an uninterrupted run on CPU, see tests/test_train_b0_v2.py).
+augmentations and RNG states (bitwise identical to an uninterrupted run on CPU, see tests/test_train_v2.py).
 The stop decision is agreed across ranks every step (all-reduce of a flag), so all ranks checkpoint together.
 
-``python -m dmgcd.v2.train_b0 --config configs/v2/b_reduced_rcore.yaml --run-dir RUN --device cuda``
-(DDP: ``torchrun --standalone --nproc_per_node 2 -m dmgcd.v2.train_b0 ...``).
+``python -m dmgcd.v2.train --config configs/v2/campaign1/X01_b_reduced.yaml --run-dir RUN --device cuda``
+(DDP: ``torchrun --standalone --nproc_per_node 2 -m dmgcd.v2.train ...``).
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import time
 _PROCESS_T0 = time.monotonic()  # before the heavy imports: session time includes import, DDP init and data setup
 
 import argparse
+import contextlib
 import json
 import logging
 import math
@@ -50,15 +56,15 @@ from dmgcd.disk import require_free_gb
 from dmgcd.errors import CliResult, ConfigMismatchError, DataIntegrityError, ResumeError, TrainingDivergedError, cli_entry
 from dmgcd.io_utils import atomic_torch_save, atomic_write_json, sha256_file
 from dmgcd.licenses import validate_track, write_provenance
-from dmgcd.models.bright_unet import BrightUNet, bright_input
 from dmgcd.platform_utils import project_root, register_shutdown_handlers, shutdown_requested
 from dmgcd.precision import load_precision_lock
 from dmgcd.seed import seed_everything, seed_worker
 from dmgcd.v2.budget import BudgetLogger
 from dmgcd.v2.data import BrightRawDataset, ResumableShardSampler, event_of, read_id_list
 from dmgcd.v2.dist import DistInfo, destroy, init_from_env
+from dmgcd.v2.dataset_lock import verify_run_inputs
 from dmgcd.v2.evaluate import evaluate, summarise
-from dmgcd.v2.lovasz import lovasz_softmax
+from dmgcd.v2.models import build_model, count_parameters, loss_for
 from dmgcd.v2.seeds import derive_seed
 
 __all__ = ["DEFAULTS", "load_config", "loss_fn", "Trainer", "main"]
@@ -72,8 +78,15 @@ DEFAULTS: dict[str, Any] = {
     "clip_grad_norm": 0.0, "max_steps": 12000, "eval_every_steps": 1000, "ckpt_every_min": 15.0, "seed": 0,
     "sync_bn": True, "keep_best_val": True, "val_split_name": "val_iid", "phase": "campaign1", "min_components": 50,
     "max_consecutive_bad_steps": 20, "access_policy": None, "access_log": None, "deterministic": False,
+    "model": "bright_unet", "encoder_weights": None, "encoder_weights_sha256": None, "grad_checkpoint": False,
+    "micro_batch": None, "lr_schedule": "constant", "dataset_lock": None, "verify_files": 64, "log_every_steps": 200,
 }
-RUNTIME_KEYS = frozenset({"data_root", "access_log", "access_policy", "train_list", "val_list"})  # locations; list contents are hashed
+SCHEDULES = ("constant",)
+RUNTIME_KEYS = frozenset({"data_root", "access_log", "access_policy", "train_list", "val_list", "dataset_lock", "encoder_weights",
+                          "verify_files", "log_every_steps"})  # locations / logging; list and weight contents are hashed
+# With a constant learning rate the optimisation regime does not depend on the planned length, so max_steps can be
+# extended on resume without changing the regime (recorded in "extensions"); any other schedule makes it semantic.
+SCHEDULE_NEUTRAL_IF_CONSTANT = frozenset({"max_steps"})
 MIN_GRAD_SCALE = 2.0 ** -8
 V2_REQUIRED = ("model", "optimizer", "scaler", "step", "sampler", "rng", "config", "config_hash", "history",
                "run_wall_s", "code_version")
@@ -96,16 +109,37 @@ def load_config(path: Path, overrides: dict[str, Any] | None = None) -> dict[str
         raise ConfigMismatchError(f"ckpt_every_min={cfg['ckpt_every_min']} > 15 violates the project contract", context={})
     if int(cfg["global_batch"]) < 1:
         raise ConfigMismatchError(f"global_batch must be >= 1, got {cfg['global_batch']}", context={})
-    for key in ("train_list", "val_list"):
+    if cfg["lr_schedule"] not in SCHEDULES:
+        raise ConfigMismatchError(f"lr_schedule {cfg['lr_schedule']!r} not supported; supported {SCHEDULES}", context={})
+    for key in ("train_list", "val_list", "dataset_lock"):
         if cfg[key] and not Path(cfg[key]).is_absolute() and not Path(cfg[key]).is_file():
             cfg[key] = str(project_root() / cfg[key])  # repo-relative split lists work from any working directory
     return cfg
 
 
 def loss_fn(logits: torch.Tensor, target: torch.Tensor, lovasz_weight: float) -> torch.Tensor:
-    """Official loss in FP32: ``CE(ignore 255) + lovasz_weight * Lovasz-softmax(softmax(logits))``."""
-    lf = logits.float()
-    return F.cross_entropy(lf, target, ignore_index=255) + lovasz_weight * lovasz_softmax(F.softmax(lf, dim=1), target, ignore=255)
+    """Damage loss in FP32: ``CE(ignore 255) + lovasz_weight * Lovasz-softmax(softmax(logits))`` (all models)."""
+    return loss_for("bright_unet", {"dmg": logits}, target, lovasz_weight)
+
+
+def _check_weights_registry(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """Pretrained encoders must come from an approved entry of ``configs/v2/weights_registry_v2.yaml``.
+
+    Raises:
+        ConfigMismatchError: weights given without sha256, unknown model/entry pairing, or prefix mismatch.
+    """
+    if not cfg["encoder_weights"]:
+        return None
+    if not cfg["encoder_weights_sha256"]:
+        raise ConfigMismatchError("encoder_weights requires encoder_weights_sha256 (pin the exact file)", context={})
+    reg = yaml.safe_load((project_root() / "configs" / "v2" / "weights_registry_v2.yaml").read_text(encoding="utf-8"))
+    for name, e in reg["weights"].items():
+        if cfg["model"] in e["used_by"] and e["research_ok"]:
+            pre = e.get("sha256_prefix")
+            if pre and not str(cfg["encoder_weights_sha256"]).startswith(pre):
+                raise ConfigMismatchError(f"encoder_weights_sha256 does not start with the registered prefix {pre} of {name}", context={})
+            return {"entry": name, **e}
+    raise ConfigMismatchError(f"no approved weights entry for model {cfg['model']!r} in weights_registry_v2.yaml", context={})
 
 
 def _filter_ids(ids: list[str], include: list[str] | None) -> list[str]:
@@ -154,6 +188,16 @@ class Trainer:
         if int(cfg["global_batch"]) % world:
             raise ConfigMismatchError(f"global_batch {cfg['global_batch']} not divisible by world_size {world}", context={})
         self.batch = int(cfg["global_batch"]) // world
+        self.micro = int(cfg["micro_batch"] or self.batch)
+        if self.batch % self.micro:
+            raise ConfigMismatchError(f"per-rank batch {self.batch} not divisible by micro_batch {self.micro}", context={})
+        self.accum = self.batch // self.micro
+        if cfg["dataset_lock"] is None:
+            raise DataIntegrityError("dataset_lock is required: training on an unapproved dataset/fold manifest is refused", context={})
+        self.lock_record = verify_run_inputs(Path(cfg["dataset_lock"]), data_root=Path(cfg["data_root"]), train_list=Path(cfg["train_list"]),
+                                             val_list=Path(cfg["val_list"]) if cfg["val_list"] else None,
+                                             verify_files=int(cfg["verify_files"]) if info.main else 0)
+        self.weights_entry = _check_weights_registry(cfg)
         seed_everything(derive_seed(int(cfg["seed"]), "global"), deterministic=bool(cfg["deterministic"]))
         root = Path(cfg["data_root"])
         self.train_ids = _filter_ids(read_id_list(Path(cfg["train_list"])), cfg["include_events"])
@@ -171,7 +215,8 @@ class Trainer:
         self.sampler = ResumableShardSampler(len(self.train_ids), batch_size=self.batch, seed=int(cfg["seed"]),
                                              rank=info.rank, world_size=world)
         torch.manual_seed(derive_seed(int(cfg["seed"]), "init"))
-        model: nn.Module = BrightUNet()
+        model: nn.Module = build_model(cfg)
+        self.n_params = count_parameters(model)
         if info.enabled and self.cuda and cfg["sync_bn"]:
             model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
         self.model = model.to(device).to(memory_format=torch.channels_last)
@@ -186,11 +231,13 @@ class Trainer:
         self.bad_streak = 0
         self.skipped = 0
         self.prior_wall_s = 0.0
-        self.window = {"loss_sum": 0.0, "n": 0, "scale_drops": 0, "data_wait_s": 0.0, "step_s": 0.0}
-        sem = {k: v for k, v in cfg.items() if k not in RUNTIME_KEYS}
+        self.window = self._empty_window()
+        self.extensions: list[dict[str, Any]] = []
+        neutral = SCHEDULE_NEUTRAL_IF_CONSTANT if cfg["lr_schedule"] == "constant" else frozenset()
+        sem = {k: v for k, v in cfg.items() if k not in RUNTIME_KEYS and k not in neutral}
         self.config_hash = dict_hash({**sem, "train_lists_sha256": sha256_file(Path(cfg["train_list"])),
                                       "val_list_sha256": sha256_file(Path(cfg["val_list"])) if cfg["val_list"] else None,
-                                      "world_size": world})
+                                      "world_size": world, "encoder_weights_sha256": cfg["encoder_weights_sha256"]})
         self.budget: BudgetLogger | None = None
         self.t_session_start = _PROCESS_T0
 
@@ -207,7 +254,7 @@ class Trainer:
                 "config_hash": self.config_hash, "history": self.history, "best_val": self.best_val,
                 "best_val_step": self.best_val_step, "skipped": self.skipped,
                 "run_wall_s": self.budget.total_wall_s() if self.budget else self.prior_wall_s,
-                "code_version": code_version(), "experiment_id": self.cfg["experiment_id"]}
+                "code_version": code_version(), "experiment_id": self.cfg["experiment_id"], "extensions": self.extensions}
 
     def save(self, name: str, reason: str) -> None:
         """Rank 0 writes ``name`` atomically (free space checked); all ranks meet at a barrier."""
@@ -247,6 +294,16 @@ class Trainer:
         self.best_val, self.best_val_step = float(ck["best_val"]), int(ck["best_val_step"])
         self.skipped = int(ck.get("skipped", 0))
         self.prior_wall_s = float(ck["run_wall_s"])
+        self.extensions = list(ck.get("extensions", []))
+        old_max, new_max = int(ck["config"]["max_steps"]), int(self.cfg["max_steps"])
+        if new_max != old_max:
+            if new_max < self.step:
+                raise ConfigMismatchError(f"max_steps {new_max} < steps already done {self.step}", context={})
+            self.extensions.append({"at_step": self.step, "max_steps_from": old_max, "max_steps_to": new_max})
+            log.warning("max_steps changed %d -> %d at step %d (constant lr: regime unchanged, recorded)", old_max, new_max, self.step)
+        for g in self.opt.param_groups:
+            if not math.isclose(float(g["lr"]), float(self.cfg["lr"]), rel_tol=0, abs_tol=0):
+                raise ResumeError(f"optimizer lr {g['lr']} in {path} != configured constant lr {self.cfg['lr']}", context={})
         restore_rng_state(ck["rng"])
         log.info("resumed %s at step %d (epoch %d, position %d)", path, self.step, self.sampler.epoch, self.sampler.position)
 
@@ -265,28 +322,40 @@ class Trainer:
         tdist.all_reduce(flag, op=tdist.ReduceOp.MAX)
         return bool(flag.item() > 0)
 
+    def _finite_agreed(self, loss: torch.Tensor) -> bool:
+        finite = torch.isfinite(loss.detach()).float().reshape(1)
+        if self.info.enabled:
+            tdist.all_reduce(finite, op=tdist.ReduceOp.MIN)
+        return bool(finite.item() >= 1)
+
     def train_step(self, batch: dict[str, Any]) -> float | None:
-        """One optimizer step; returns the loss or ``None`` when the step was skipped (non-finite loss)."""
+        """One optimizer step over the per-rank batch in ``accum`` micro-batches (gradient accumulation; DDP syncs
+        only on the last one). Returns the mean loss, or ``None`` when the step was skipped because some micro-batch
+        loss was non-finite on any rank (decided with a MIN all-reduce, so all ranks skip together)."""
         pre = batch["pre"].to(self.device, non_blocking=True)
         post = batch["post"].to(self.device, non_blocking=True)
         target = batch["mask"].to(self.device, non_blocking=True)
-        x = bright_input(pre, post).contiguous(memory_format=torch.channels_last)
         self.opt.zero_grad(set_to_none=True)
-        with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=self.cuda):
-            logits = self.model(x)
-        loss = loss_fn(logits, target, float(self.cfg["lovasz_weight"]))
-        finite = torch.isfinite(loss.detach()).float()
-        if self.info.enabled:
-            tdist.all_reduce(finite, op=tdist.ReduceOp.MIN)
-        if finite.item() < 1:
-            self.bad_streak += 1
-            self.skipped += 1
-            if self.bad_streak > int(self.cfg["max_consecutive_bad_steps"]):
-                raise TrainingDivergedError(f"{self.bad_streak} consecutive non-finite losses at step {self.step}",
-                                            context={"step": self.step})
-            return None
+        total = 0.0
+        for i in range(self.accum):
+            sl = slice(i * self.micro, (i + 1) * self.micro)
+            last = i == self.accum - 1
+            ctx = self.model.no_sync() if (self.info.enabled and not last) else contextlib.nullcontext()
+            with ctx:
+                with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=self.cuda):
+                    out = self.model(pre[sl], post[sl])
+                loss = loss_for(str(self.cfg["model"]), out, target[sl], float(self.cfg["lovasz_weight"]))
+                if not self._finite_agreed(loss):
+                    self.opt.zero_grad(set_to_none=True)
+                    self.bad_streak += 1
+                    self.skipped += 1
+                    if self.bad_streak > int(self.cfg["max_consecutive_bad_steps"]):
+                        raise TrainingDivergedError(f"{self.bad_streak} consecutive non-finite losses at step {self.step}",
+                                                    context={"step": self.step})
+                    return None
+                self.scaler.scale(loss / self.accum).backward()
+            total += float(loss.detach()) / self.accum
         self.bad_streak = 0
-        self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.opt)
         if float(self.cfg["clip_grad_norm"]) > 0:
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), float(self.cfg["clip_grad_norm"]))
@@ -298,18 +367,30 @@ class Trainer:
             if self.scaler.get_scale() < MIN_GRAD_SCALE:
                 raise TrainingDivergedError(f"GradScaler scale {self.scaler.get_scale():.3g} < {MIN_GRAD_SCALE} at step {self.step}: "
                                             "persistent FP16 overflow", context={"step": self.step, "scale": self.scaler.get_scale()})
-        value = float(loss.detach())
-        self.window["loss_sum"] += value
+        self.window["loss_sum"] += total
         self.window["n"] += 1
-        return value
+        return total
+
+    @staticmethod
+    def _empty_window() -> dict[str, Any]:
+        return {"loss_sum": 0.0, "n": 0, "scale_drops": 0, "data_wait_s": 0.0, "step_s": 0.0}
 
     def pop_stats(self) -> dict[str, Any]:
-        """Training statistics since the previous call (mean loss, GradScaler scale and drops, data-wait fraction)."""
+        """Statistics since the previous call: mean loss, lr, GradScaler scale and drops, data-wait fraction, global
+        samples/s over pure step time, and peak allocated / reserved VRAM of this rank (peak counters are reset)."""
         w = self.window
-        out = {"train_loss_mean": w["loss_sum"] / w["n"] if w["n"] else math.nan, "steps_in_window": w["n"],
-               "grad_scale": float(self.scaler.get_scale()) if self.cuda else None, "grad_scale_drops": w["scale_drops"],
-               "data_wait_frac": w["data_wait_s"] / w["step_s"] if w["step_s"] > 0 else math.nan}
-        self.window = {"loss_sum": 0.0, "n": 0, "scale_drops": 0, "data_wait_s": 0.0, "step_s": 0.0}
+        out: dict[str, Any] = {
+            "train_loss_mean": w["loss_sum"] / w["n"] if w["n"] else math.nan, "steps_in_window": w["n"],
+            "lr": float(self.opt.param_groups[0]["lr"]),
+            "grad_scale": float(self.scaler.get_scale()) if self.cuda else None, "grad_scale_drops": w["scale_drops"],
+            "data_wait_frac": w["data_wait_s"] / w["step_s"] if w["step_s"] > 0 else math.nan,
+            "samples_per_s_global": w["n"] * int(self.cfg["global_batch"]) / w["step_s"] if w["step_s"] > 0 else math.nan,
+            "peak_vram_alloc_gb": torch.cuda.max_memory_allocated(self.device) / 1e9 if self.cuda else None,
+            "peak_vram_reserved_gb": torch.cuda.max_memory_reserved(self.device) / 1e9 if self.cuda else None,
+        }
+        if self.cuda:
+            torch.cuda.reset_peak_memory_stats(self.device)
+        self.window = self._empty_window()
         return out
 
     def run_eval(self) -> dict[str, Any] | None:
@@ -376,8 +457,12 @@ class Trainer:
                 self.sampler.position += 1
                 if loss is not None:
                     self.step += 1
-                if self.info.main and self.step % 50 == 0 and loss is not None:
-                    log.info("step %d loss %.4f", self.step, loss)
+                if loss is not None and self.step % int(self.cfg["log_every_steps"]) == 0:
+                    stats = self.pop_stats()
+                    if self.info.main:
+                        log.info("step %d loss %.4f samples/s %.2f", self.step, stats["train_loss_mean"], stats["samples_per_s_global"])
+                        if self.budget:
+                            self.budget.record("train_window", step=self.step, samples=self.step * int(self.cfg["global_batch"]), **stats)
                 if self.debug_signal_at_step is not None and self.step == self.debug_signal_at_step and self.info.main:
                     signal.raise_signal(signal.SIGINT)  # goes through the Python handler on Windows and POSIX
                     self.debug_signal_at_step = None
@@ -404,7 +489,7 @@ class Trainer:
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(prog="python -m dmgcd.v2.train_b0", description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(prog="python -m dmgcd.v2.train", description=__doc__.splitlines()[0])
     ap.add_argument("--config", type=Path, required=True)
     ap.add_argument("--run-dir", type=Path, required=True)
     ap.add_argument("--device", default="cuda", choices=("cuda", "cpu"))
@@ -419,7 +504,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
-@cli_entry("run-dir", command="train_b0")
+@cli_entry("run-dir", command="train_v2")
 def main(argv: list[str] | None = None) -> CliResult:
     """Validate the licence track, train (or resume) and write the run manifest, provenance and budget log."""
     a = _parse(list(sys.argv[1:] if argv is None else argv))
@@ -453,7 +538,10 @@ def main(argv: list[str] | None = None) -> CliResult:
                 "experiment_id": cfg["experiment_id"], "config": cfg, "config_hash": tr.config_hash,
                 "code_version": code_version(), "torch": torch.__version__, "world_size": info.world_size,
                 "device": str(device), "precision": "fp16_autocast" if tr.cuda else "fp32_cpu",
-                "per_rank_batch": tr.batch, "n_train_tiles": len(tr.train_ids), "n_val_tiles": len(tr.val_ids),
+                "per_rank_batch": tr.batch, "micro_batch": tr.micro, "accum_steps": tr.accum, "model": cfg["model"],
+                "parameters": tr.n_params, "encoder_weights": tr.weights_entry, "dataset_lock": tr.lock_record,
+                "extensions": tr.extensions, "lr_schedule": cfg["lr_schedule"],
+                "n_train_tiles": len(tr.train_ids), "n_val_tiles": len(tr.val_ids),
                 "events_train": sorted({event_of(i) for i in tr.train_ids}),
                 "deviations_from_upstream": ["fp16_autocast_on_cuda", "ce_ignore_index_255", "ddp_sync_bn" if info.enabled else "single_process",
                                              "reduced_steps", "deterministic_per_sample_augmentation", "primary_checkpoint_last"],
