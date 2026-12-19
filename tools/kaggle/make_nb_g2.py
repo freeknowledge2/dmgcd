@@ -117,7 +117,7 @@ assert (OFFICIAL / 'manifest_tiles_official.parquet').exists()
 PROBE = r'''
 run('sar_scale_probe', ['dmgcd.data.sar_scale_probe', '--tiles', str(TILES), '--split', 'train', '--max-tiles', '300', '--out', str(OUT / 'sar_scale')])
 probe = json.loads((OUT / 'sar_scale' / 'sar_scale.json').read_text())
-# the probe picks the radiometry of the single pre-registered diagnostic arm (legacy recommended -> no SAR augmentation)
+# the probe picks the radiometry of the single diagnostic arm of the protocol (legacy recommended -> no SAR augmentation)
 diag_mode = probe['recommended_sar_aug_mode'] if probe['recommended_sar_aug_mode'] in DIAG_CONFIG else 'none'
 DIAG = RUNS / f'A_official_sar_{diag_mode}_s0'
 print('probe verdict', probe['verdict'], '-> diagnostic arm', DIAG_CONFIG[diag_mode], '->', DIAG.name)
@@ -139,7 +139,7 @@ def completed(rd):
     f = rd / 'final_report.json'
     return f.exists() and json.loads(f.read_text()).get('status') == 'completed'
 
-# Round 0 (pre-registered: train_A_bright_official.yaml, 1 seed, unchanged pipeline) on GPU 0. The diagnostic arm runs
+# Round 0 (protocol: train_A_bright_official.yaml, 1 seed, unchanged pipeline) on GPU 0. The diagnostic arm runs
 # at the same time on GPU 1 (no extra session time); it is used for the decision only if round 0 is REPAIR / BORDERLINE.
 budget = round(SESSION_H - elapsed_h() - 0.75, 2)
 jobs = []
@@ -214,7 +214,7 @@ nb = {
             "# dmgcd - research gate G2: calibration on the official BRIGHT standard split (2xT4)\n",
             "Accelerator: GPU T4 x2, Internet: On. Inputs: dmgcd-code (research protocol), bright-tiles-512-v1. ",
             "Relabels the tiles with the official split, trains round 0 (configs/train_A_bright_official.yaml, seed 0) and the single ",
-            "diagnostic arm in parallel, evaluates last.pt on the official test split and writes the pre-registered decision to /kaggle/working/g2."]},
+            "diagnostic arm in parallel, evaluates last.pt on the official test split and writes the protocol decision to /kaggle/working/g2."]},
         *[code(c) for c in CELLS],
     ],
     "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python"}},

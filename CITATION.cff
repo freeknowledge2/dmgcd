@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you refer to this study, please cite the technical report."
-title: "dmgcd: building damage from optical (pre) and SAR (post) imagery, a closed pre-registered study"
+title: "dmgcd: building damage from optical (pre) and SAR (post) imagery, a closed study with documented decision rules"
 type: software
 authors:
   - name: "KnowledgeDock"

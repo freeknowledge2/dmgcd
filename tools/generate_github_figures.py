@@ -2,7 +2,7 @@
 
 ``python tools/generate_github_figures.py [--results results] [--out docs/figures]``
 
-The only numbers not read from ``results/`` are the pre-registered gate thresholds, taken from
+The only numbers not read from ``results/`` are the gate thresholds of the protocol, taken from
 :data:`dmgcd.gates.G1` (min_delta) and :data:`dmgcd.gates.G2` (repair / pass IoU_damaged, pass mIoU).
 
 Outputs (300 DPI PNG, matplotlib Agg, deterministic):
@@ -242,7 +242,7 @@ def fig4(results: Path, out: Path) -> None:
         _arrow(ax, xs[a] + bw + 0.004, y + bh / 2, xs[b] - 0.004, y + bh / 2, t)
     ax.text(0.5, 0.15, "Outcome: report the gap (damaged class) or repeat G1 on the official BRIGHT / ChangeMamba code. "
             "DamageLoss weights and pre/post normalisation were not reviewed by hand.", ha="center", fontsize=7.5, style="italic")
-    ax.set_title("Pre-registered research gates (protocol 1.0) and their outcomes", fontsize=10)
+    ax.set_title("Research gates (protocol 1.0) and their outcomes", fontsize=10)
     fig.savefig(out / FIGURES[3], dpi=DPI)
     plt.close(fig)
 

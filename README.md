@@ -1,10 +1,12 @@
 English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md) · Technical report (PDF): [docs/REPORT_EN.pdf](docs/REPORT_EN.pdf) · DOI: [10.5281/zenodo.25422875](https://doi.org/10.5281/zenodo.25422875)
 
-# dmgcd — building damage from optical (pre) + SAR (post) imagery: a closed, pre-registered study
+# dmgcd — building damage from optical (pre) + SAR (post) imagery: a closed study with documented decision rules
 
-**Status: closed (2026-12-02).** The research programme ended at gate G2 with the pre-registered outcome
-**STOP_I3**: our own training pipeline does not reach the literature level for the *damaged* class on the official
-BRIGHT split, so it is not developed further. All numbers below are read from the light result files in
+**Status: closed (2026-12-02).** The research programme ended at gate G2 with the outcome **STOP_I3**:
+on the official BRIGHT split the IoU of the *damaged* class stayed below the project's own stopping threshold (0.25), so the
+pipeline is not developed further. G0 and part of G1 use runs that were finished before the rules were written, so the study as
+a whole was not pre-registered; see [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md) for this and other corrections
+(2026-12-19). All numbers below are read from the light result files in
 [`results/`](results/); the figures are regenerated from them by [`tools/generate_github_figures.py`](tools/generate_github_figures.py).
 
 ## TL;DR (for non-specialists)
@@ -14,13 +16,14 @@ BRIGHT split, so it is not developed further. All numbers below are read from th
   Radar sees through clouds, smoke and at night, so it is often the first post-event image available.
 - **Question.** Does the post-event SAR image actually help, in particular on **disasters the model has never seen**?
 - **Data.** [BRIGHT](https://huggingface.co/datasets/Kullervo/BRIGHT) (14 events worldwide; 3 restricted events are not
-  used). Models are trained on Kaggle (2× T4), evaluated on a leakage-free spatial split and on the official BRIGHT split.
+  used). Models are trained on Kaggle (2× T4), evaluated on a spatially separated split and on the official BRIGHT split.
 - **Answer.**
-  - SAR helps on **seen events** (test_iid, +0.141 F1 for "any damage", 95% CI [0.072; 0.216]) — but this gain comes
-    mostly from one event (la_palma-volcano, +0.522).
-  - On **unseen events** (ood_test) SAR gives no measurable gain (+0.008, CI [−0.068; 0.070]).
+  - On **events seen in training** (test_iid) the model with SAR scored higher: +0.141 F1 for "any damage", 95% CI
+    [0.072; 0.216]. Most of this comes from one event (la_palma-volcano, +0.522).
+  - On three **unseen events** (ood_test) the difference was +0.008, CI [−0.068; 0.070]. That is compatible with a
+    useful gain and with a loss, so it does not show that SAR has no effect.
   - On the official BRIGHT split the pipeline localises buildings well (F1_loc 0.883, mIoU 0.615), but the *damaged*
-    class stays at IoU 0.204 (0.209 after the single allowed diagnostic round) — below the pre-registered 0.25 floor
+    class stays at IoU 0.204 (0.209 after the single allowed diagnostic round), below the project threshold of 0.25
     → **STOP_I3**.
 
 ## Key takeaways
@@ -40,17 +43,19 @@ BRIGHT split, so it is not developed further. All numbers below are read from th
 
 ### How to read the metrics
 
-- **F1_any_damage**: binary F1 on building pixels, "damaged or destroyed" vs "intact" — the primary metric of
-  G0/G1 (macro mean over events, `last.pt`, no checkpoint selection on validation).
+- **F1_any_damage**: binary F1 on building pixels, "damaged or destroyed" vs "intact". A damaged pixel
+  predicted as background counts as a miss. The primary metric of G0/G1 (macro mean over events, `last.pt`, no checkpoint
+  selection on validation).
 - **F1_destroyed**: F1 of the *destroyed* class. **F1_loc**: building vs background F1.
 - **IoU per class / mIoU_official**: the official BRIGHT metrics over 4 classes (background, intact, damaged,
   destroyed); **F1_clf_official**: the BRIGHT damage-classification F1. Used by G2.
-- **Δ and 95% CI**: paired bootstrap over scenes (clustered by `raw_id`, 1000 resamples); P(Δ>0) is the share of
-  positive bootstrap differences.
+- **Δ and 95% CI**: paired bootstrap over scenes (clustered by `raw_id`, 1000 resamples), for fixed events and fixed training
+  runs; it does not cover variation between disasters. P(Δ>0) is the share of positive bootstrap differences, not the
+  probability that SAR helps.
 - **test_iid** = events seen in training (different areas), **ood_test** = 3 events never seen in training
   (bata-explosion, marshall-wildfire, noto-earthquake).
 
-### G0 — baseline on the leakage-free dmgcd split
+### G0 — baseline on the dmgcd split (retrospective)
 
 ![G0](docs/figures/fig1_g0_baseline_iid_vs_ood.png)
 
@@ -80,6 +85,9 @@ Seeds 0 and 1, `last.pt`. Rule: PASS if Δ ≥ 0.02 and the CI lower bound > 0 o
 Without la_palma the unweighted mean of the IID per-event Δ is +0.014 (a derived value, computed in the figure script;
 it is not a gate statistic).
 
+For scale: marking every building pixel as damaged gives a macro F1_any_damage of 0.074 on test_iid and 0.184 on ood_test. On
+ood_test both models score below that (added 2026-12-19, not part of the protocol).
+
 ### G2 — calibration on the official BRIGHT standard split
 
 ![G2](docs/figures/fig3_g2_bright_official_calibration.png)
@@ -89,7 +97,7 @@ it is not a gate statistic).
 | round 0 (legacy SAR aug) | last | 0.959 | 0.739 | **0.204** | 0.558 | 0.615 | 0.883 | 0.577 | 0.662 |
 | round 0 (legacy SAR aug) | best | 0.960 | 0.739 | 0.213 | 0.557 | 0.617 | 0.883 | 0.587 | 0.663 |
 | round 1 (SAR aug none) | last | 0.960 | 0.741 | **0.209** | 0.572 | 0.620 | 0.885 | 0.587 | 0.666 |
-| round 1 (SAR aug none) | best | 0.960 | 0.737 | 0.225 | 0.563 | 0.621 | 0.883 | 0.608 | 0.673 |
+| round 1 (SAR aug none) | best | 0.960 | 0.737 | 0.225 | 0.563 | 0.621 | 0.883 | 0.608 | 0.672 |
 
 Official test split (`test_iid` after relabelling), 25 000 iterations, 1 seed; decisions use `last.pt`
 ([round 0](results/g2/decision_round0/g2_report.md), [round 1](results/g2/decision_round1/g2_report.md)).
@@ -103,7 +111,7 @@ which are not used.
 
 ## Method
 
-### Data split without leakage (and the buffer418 supplement)
+### Data split (and the buffer418 supplement)
 
 - **dmgcd split** (G0/G1): images are grouped into spatial blocks of 2 km (overlapping footprints merged) and
   assigned per event to train / val_iid / test_iid (0.70 / 0.15 / 0.15); val/test images closer than **60 m** to a
@@ -131,8 +139,9 @@ which are not used.
 
 ### Research protocol
 
-The gates, thresholds and decision rules were frozen before the runs: [`RESEARCH_PROTOCOL.md`](RESEARCH_PROTOCOL.md)
-(in Polish; thresholds also in `dmgcd.gates.G1` / `G2`, guarded by tests). Full report:
+The gates, thresholds and decision rules are in [`RESEARCH_PROTOCOL.md`](RESEARCH_PROTOCOL.md) (in Polish; thresholds also in
+`dmgcd.gates.G1` / `G2`, guarded by tests). By the Git dates they were written before the G1 and G2 decisions were computed, but
+after the runs that G0 analyses and G1 reuses as its SAR arm. Full report:
 [`docs/RAPORT_G0_G2_STOP_I3.md`](docs/RAPORT_G0_G2_STOP_I3.md); the audit that set up the gates:
 [`docs/AUDYT_PROJEKTU.md`](docs/AUDYT_PROJEKTU.md) (both in Polish). Source note: on 2026-12-03 the wording of the
 report was proof-read (numbers and conclusions unchanged), so its sha256 changed from `e1e749fa…ac36e` (original) to
@@ -141,14 +150,17 @@ report was proof-read (numbers and conclusions unchanged), so its sha256 changed
 ## Limitations and open questions
 
 - **DamageLoss weights and pre/post normalisation were not reviewed by hand.** The protocol lists this review in the
-  diagnostic round, but it was not automated and not done; it remains an open cause of the low *damaged* IoU.
+  diagnostic round, but it was not automated and not done; they remain possible causes of the low *damaged* IoU. An AI-assisted
+  reading of the code from 2026-12-19 is in [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md), section 5; it does not replace
+  that review.
 - **No comparison with the official BRIGHT / ChangeMamba code** was run. Repeating G1 (optical-only vs SAR) on that
   code is the natural next step if a literature-comparable answer is wanted.
 - **The IID gain of SAR is driven by one event** (la_palma-volcano); the remaining IID events average +0.014.
 - **G1 reused the Stage-4 runs on the dmgcd split** (A_r34 seeds 0, 1) against newly trained optical-only runs; the
   G0/G1 numbers are therefore not comparable with BRIGHT SOTA numbers, which use the official split.
 - The *damaged* class has the smallest support (5.4 M GT pixels in the official test vs 7.9 M for *destroyed*).
-- OOD is 3 events; per-event confidence intervals are wide.
+- OOD is 3 events, with opposite signs (−0.045, +0.036, +0.035); dropping one of the two positive ones turns the mean negative.
+- G2 covers 11 of 14 events and 697 of 878 official test images with one seed. No reference model was run on the same images.
 
 ## Reproducibility
 
@@ -179,7 +191,8 @@ python tools/kaggle/make_nb_g2.py --out dmgcd_g2.ipynb
 python tools/generate_github_figures.py
 ```
 
-Tests: **464 passed, 1 skipped** (CPU suite, `-m "not gpu and not kaggle and not network"`).
+Tests on 2026-12-19 (Windows 11, Python 3.13, CPU): **533 passed, 1 skipped**, 7 deselected by `-m "not gpu and not kaggle and not
+network"`.
 
 ## Data and licences
 
@@ -212,12 +225,14 @@ Projekt sprawdzał, czy obraz SAR wykonany po katastrofie pomaga w ocenie uszkod
 także zdjęcie optyczne sprzed zdarzenia (dane BRIGHT). Przebieg zgodnie z protokołem:
 
 - bramka G0 wskazała model A_r34;
-- bramka G1 zakończyła się wynikiem PASS: SAR pomaga na zdarzeniach znanych z treningu (+0,141 F1, głównie dzięki
-  zdarzeniu la_palma), ale na nowych zdarzeniach nie daje zysku (+0,008);
+- bramka G1 zakończyła się wynikiem PASS: na zdarzeniach znanych z treningu model z SAR miał wyższy wynik (+0,141 F1,
+  głównie dzięki zdarzeniu la_palma), a na trzech nowych zdarzeniach różnica wyniosła +0,008 z przedziałem od −0,068 do
+  +0,070, więc dane nie rozstrzygają, czy SAR tam pomaga, czy szkodzi;
 - bramka G2 na oficjalnym splicie BRIGHT dała IoU klasy „uszkodzony” 0,204, a po jedynej rundzie diagnostycznej
-  0,209, czyli mniej niż próg 0,25. Oznacza to decyzję **STOP_I3**.
+  0,209, czyli mniej niż próg projektu 0,25. Oznacza to decyzję **STOP_I3**.
 
-Własny potok nie jest dalej rozwijany. Otwarte pozostają dwie sprawy: ręczny przegląd wag DamageLoss i normalizacji
+Badanie jako całość nie było prerejestrowane: G0 i część G1 korzystają z wcześniejszych runów (sprostowania:
+[`docs/CORRECTIONS.md`](docs/CORRECTIONS.md)). Własny potok nie jest dalej rozwijany. Otwarte pozostają dwie sprawy: ręczny przegląd wag DamageLoss i normalizacji
 pre/post oraz powtórzenie G1 na oficjalnym kodzie BRIGHT/ChangeMamba. Szczegóły:
 [`docs/RAPORT_G0_G2_STOP_I3.md`](docs/RAPORT_G0_G2_STOP_I3.md) (3 grudnia 2026 r. poprawiono w nim wyłącznie
 język, liczby i wnioski pozostały bez zmian).

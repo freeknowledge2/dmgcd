@@ -175,7 +175,7 @@ nb = {
         {"cell_type": "markdown", "metadata": {}, "source": [
             "# dmgcd - research gate G1: optical-only control vs optical+SAR (2xT4)\n",
             "Accelerator: GPU T4 x2, Internet: On. Inputs: dmgcd-code (research protocol), bright-tiles-512-v1, notebook19ae978b67 v2 output. ",
-            "Trains configs/train_A_optical_only.yaml (seeds 0, 1), evaluates, and writes the pre-registered decision to /kaggle/working/g1/decision."]},
+            "Trains configs/train_A_optical_only.yaml (seeds 0, 1), evaluates, and writes the protocol decision to /kaggle/working/g1/decision."]},
         *[code(c) for c in CELLS],
     ],
     "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python"}},
