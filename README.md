@@ -1,4 +1,4 @@
-English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md)
+English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md) · Technical report (PDF): [docs/REPORT_EN.pdf](docs/REPORT_EN.pdf)
 
 # dmgcd — building damage from optical (pre) + SAR (post) imagery: a closed, pre-registered study
 
@@ -202,6 +202,9 @@ Copyright © 2026 freeknowledge2. **All rights reserved.** This is proprietary s
 permission is granted to copy, modify, distribute or use it commercially without the owner's prior written consent.
 See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Third-party data, weights and code keep their own licences
 (see [`LICENSES.md`](LICENSES.md) above).
+
+The technical report [`docs/REPORT_EN.pdf`](docs/REPORT_EN.pdf) is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the code remains all rights reserved.
 
 ## Podsumowanie (PL)
 
