@@ -171,6 +171,41 @@ def test_bootstrap_resamples_within_events() -> None:
     rt = run_tiles("A_s0", _model({"e1": 0.4, "e2": 0.5, "e3": 0.6}))
     res = paired_macro_bootstrap([rt], [run_tiles("B_s0", _model({"e1": 0.5, "e2": 0.5, "e3": 0.5}, 7))], "F1_any_damage", n_boot=100)
     assert res["n_clusters"] == 36 and len(res["events"]) == 3 and math.isfinite(res["ci_low"])
+    assert (res["n_boot"], res["n_boot_valid"], res["n_boot_incomplete"], res["n_boot_undefined"]) == (100, 100, 0, 0)
+    assert res["n_boot_undefined_per_event"] == {"e1": 0, "e2": 0, "e3": 0}
+
+
+def _one_positive_scene(event: str, n: int, hit: int) -> list[tuple[str, str, np.ndarray]]:
+    """One scene with 20 000 destroyed pixels (``hit`` of them found) and ``n - 1`` scenes without any damage."""
+    pos, neg = np.zeros((4, 4), dtype=np.int64), np.zeros((4, 4), dtype=np.int64)
+    pos[3, 3], pos[3, 1] = hit, 20_000 - hit
+    neg[1, 1] = 5_000
+    return [(event, f"{event}_0", pos)] + [(event, f"{event}_{i}", neg) for i in range(1, n)]
+
+
+def test_bootstrap_reports_replicates_with_undefined_events() -> None:
+    """Both events have damage in one scene of two, so a replicate misses it with probability 1/4 per event."""
+    x = run_tiles("X", _tiles(_one_positive_scene("e1", 2, 15_000) + _one_positive_scene("e2", 2, 5_000)))
+    y = run_tiles("Y", _tiles(_one_positive_scene("e1", 2, 10_000) + _one_positive_scene("e2", 2, 10_000)))
+    res = paired_macro_bootstrap([x], [y], "F1_any_damage", n_boot=4000, seed=3)
+    per = res["n_boot_undefined_per_event"]
+    assert res["n_boot"] == 4000 and res["n_boot_valid"] + res["n_boot_undefined"] == 4000
+    assert per["e1"] + per["e2"] == res["n_boot_incomplete"] + 2 * res["n_boot_undefined"]
+    for got, expected in ((per["e1"], 1 / 4), (per["e2"], 1 / 4), (res["n_boot_incomplete"], 3 / 8), (res["n_boot_undefined"], 1 / 16)):
+        assert got / 4000 == pytest.approx(expected, abs=0.04)
+    # e1 gains, e2 loses: a replicate that keeps one event estimates that event, so the interval spans both effects
+    d = res["per_event_diff"]
+    assert d["e1"] > 0 > d["e2"]
+    assert res["ci_low"] == pytest.approx(d["e2"]) and res["ci_high"] == pytest.approx(d["e1"])
+
+
+def test_bootstrap_without_any_defined_replicate_is_nan_not_zero() -> None:
+    neg = np.zeros((4, 4), dtype=np.int64)
+    neg[1, 1] = 5_000
+    r = run_tiles("R", _tiles([("e1", "s0", neg), ("e1", "s1", neg)]))
+    res = paired_macro_bootstrap([r], [r], "F1_any_damage", n_boot=50, events=["e1"])
+    assert (res["n_boot"], res["n_boot_valid"], res["n_boot_incomplete"], res["n_boot_undefined"]) == (50, 0, 0, 50)
+    assert math.isnan(res["diff"]) and math.isnan(res["ci_low"]) and math.isnan(res["p_boot"])
 
 
 def test_run_tiles_rejects_scene_in_two_events() -> None:

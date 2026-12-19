@@ -1,4 +1,4 @@
-"""Research gates G0-G3 of ``RESEARCH_PROTOCOL.md``: baseline recomputation and pre-registered decisions.
+"""Research gates G0-G3 of ``RESEARCH_PROTOCOL.md``: baseline recomputation and the protocol decisions.
 
 ``python -m dmgcd.gates g0 --runs-root <dir> --models A_r34,B,A_noshift --out <dir>``
 ``python -m dmgcd.gates g1 --sar <run>,<run> --optical <run>,<run> --out <dir>``
@@ -16,7 +16,7 @@ Decisions (thresholds in :data:`G1`, :data:`G2`, :data:`G3`; all on ``last.pt`` 
 * **G1** (Δ = optical+SAR − optical-only, macro-event ``F1_any_damage``, paired event-stratified cluster bootstrap):
   PASS when Δ ≥ 0.02 with CI lower bound > 0 on at least one of test_iid / ood_test; STOP_I2 when Δ(ood_test) < 0.02
   and no split has a CI lower bound > 0 (the CI covers 0 on both — or lies entirely below 0: SAR harms); otherwise
-  INCONCLUSIVE (pre-registered: add seed 2 to both arms once, then INCONCLUSIVE counts as STOP_I2).
+  INCONCLUSIVE (protocol: add seed 2 to both arms once, then INCONCLUSIVE counts as STOP_I2).
 * **G2** (official BRIGHT metrics, pooled over the test split of the official standard split): PASS when
   IoU_damaged ≥ 0.30 and mIoU ≥ 0.60; IoU_damaged < 0.25 -> REPAIR in round 0 (one diagnostic round) and STOP_I3 in
   round ≥ 1; otherwise BORDERLINE (round 0: the same single diagnostic round; round ≥ 1: PASS_WITH_CAVEAT).
@@ -25,8 +25,12 @@ Decisions (thresholds in :data:`G1`, :data:`G2`, :data:`G3`; all on ``last.pt`` 
 * **E1** (protocol 1.1, diagnostic, does not revise G2): the published BRIGHT UNet evaluated on our official test tiles
   (:mod:`dmgcd.bright_reference`). INVALID when its F1_loc < 0.80 (input format mismatch, not interpretable);
   COMPOSITION when its pooled IoU_damaged U < 0.30 (the reference itself misses the G2 PASS threshold on the 11-event
-  test: the threshold is not attainable on this test set); PIPELINE_GAP when U ≥ 0.35 and, if ``--ours`` is given,
-  the paired cluster-bootstrap CI of Δ = U − IoU_damaged(ours) has a lower bound > 0; otherwise MIXED.
+  test); PIPELINE_GAP when U ≥ 0.35 and, if ``--ours`` is given, the paired cluster-bootstrap CI of
+  Δ = U − IoU_damaged(ours) has a lower bound > 0; otherwise MIXED. The code names are those of protocol 1.1. They
+  label the outcome of the comparison; one reference model on one test set does not identify the cause.
+
+Every decision needs defined inputs: a missing, non-numeric, NaN, infinite or out-of-range value (metrics: [0, 1],
+differences and their CI bounds: [-1, 1]) raises :class:`DataIntegrityError` and no decision is written.
 
 Outputs (``--out``): ``decision.json`` / ``g0_baseline.json``, CSV tables and a Markdown report; ``report.json`` via
 ``@cli_entry``. Exit codes: 0 OK (any decision), 3 inconsistent per-tile data, 6 missing evaluation files, 1 other.
@@ -38,10 +42,11 @@ import argparse
 import datetime as _dt
 import logging
 import math
+import numbers
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -116,7 +121,7 @@ class G2Thresholds:
 
 @dataclass(frozen=True)
 class G3Thresholds:
-    """G3: one pre-registered improvement over A_r34."""
+    """G3: one improvement over A_r34, written into the protocol before its training."""
 
     metric: str = "F1_any_damage"
     min_delta: float = 0.05
@@ -186,8 +191,24 @@ def _paths(spec: str) -> list[Path]:
 
 
 # ------------------------------------------------------------------------------------------ decisions
+def _checked(values: Mapping[str, Any], key: str, low: float, where: str) -> float:
+    """``values[key]`` as a float in ``[low, 1]``; a gate must not turn missing or undefined data into a decision."""
+    x = values.get(key)
+    if not _finite(x) or not low <= float(x) <= 1.0:
+        raise DataIntegrityError(f"{where}: {key} = {x!r}, expected a finite number in [{low:g}, 1]; no decision is possible",
+                                 context={"where": where, "key": key, "value": repr(x)})
+    return float(x)
+
+
+def _check_delta(d: Mapping[str, Any], where: str) -> None:
+    """A difference of two metrics and its CI: finite, in [-1, 1], bounds in order."""
+    _, lo, hi = (_checked(d, k, -1.0, where) for k in ("diff", "ci_low", "ci_high"))
+    if lo > hi:
+        raise DataIntegrityError(f"{where}: ci_low {lo} > ci_high {hi}", context={"where": where})
+
+
 def _passes(d: dict[str, Any], min_delta: float) -> bool:
-    return _finite(d.get("diff")) and _finite(d.get("ci_low")) and d["diff"] >= min_delta and d["ci_low"] > 0
+    return d["diff"] >= min_delta and d["ci_low"] > 0
 
 
 def decide_g1(deltas: dict[str, dict[str, Any]], thr: G1Thresholds = G1) -> dict[str, Any]:
@@ -197,7 +218,7 @@ def decide_g1(deltas: dict[str, dict[str, Any]], thr: G1Thresholds = G1) -> dict
         ``{gate, decision, reasons, thresholds}`` with decision PASS, STOP_I2 or INCONCLUSIVE.
 
     Raises:
-        DataIntegrityError: a split of ``thr.splits`` is missing.
+        DataIntegrityError: a split of ``thr.splits`` is missing, or its Δ / CI is undefined or impossible.
     """
     missing = [s for s in thr.splits if s not in deltas]
     if missing:
@@ -205,22 +226,24 @@ def decide_g1(deltas: dict[str, dict[str, Any]], thr: G1Thresholds = G1) -> dict
     reasons = []
     for s in thr.splits:
         d = deltas[s]
+        _check_delta(d, f"G1 {s}")
         reasons.append(f"{s}: Δ{thr.metric} = {_fmt(d['diff'])} (95% CI [{_fmt(d['ci_low'])}; {_fmt(d['ci_high'])}], "
-                       f"P(Δ>0) = {_fmt(d['frac_positive'], 2)}, events {d['events']})")
+                       f"share of resamples with Δ > 0: {_fmt(d.get('frac_positive'), 2)}, events {d.get('events')})"
+                       + _incomplete_note(d))
     passing = [s for s in thr.splits if _passes(deltas[s], thr.min_delta)]
     ood = deltas[thr.decision_split]
-    any_ci_positive = any(_finite(deltas[s]["ci_low"]) and deltas[s]["ci_low"] > 0 for s in thr.splits)
+    any_ci_positive = any(deltas[s]["ci_low"] > 0 for s in thr.splits)
     if passing:
         decision = "PASS"
         reasons.append(f"PASS: Δ ≥ {thr.min_delta} and CI lower bound > 0 on {passing}")
-    elif (not _finite(ood["diff"]) or ood["diff"] < thr.min_delta) and not any_ci_positive:
+    elif ood["diff"] < thr.min_delta and not any_ci_positive:
         decision = "STOP_I2"
-        harmful = [s for s in thr.splits if _finite(deltas[s]["ci_high"]) and deltas[s]["ci_high"] < 0]
+        harmful = [s for s in thr.splits if deltas[s]["ci_high"] < 0]
         reasons.append(f"STOP_I2: Δ({thr.decision_split}) < {thr.min_delta} and no split has a CI lower bound > 0"
-                       + (f"; SAR lowers the metric significantly on {harmful}" if harmful else "; the CI covers 0 on every split"))
+                       + (f"; the CI lies below 0 on {harmful}" if harmful else "; the CI covers 0 on every split"))
     else:
         decision = "INCONCLUSIVE"
-        reasons.append("INCONCLUSIVE: neither PASS nor STOP_I2 holds; pre-registered next step: add seed 2 to both arms once and "
+        reasons.append("INCONCLUSIVE: neither PASS nor STOP_I2 holds; next step in the protocol: add seed 2 to both arms once and "
                        "re-run this gate; a second INCONCLUSIVE counts as STOP_I2")
     return {"gate": "G1", "decision": decision, "reasons": reasons, "thresholds": asdict(thr), "protocol": PROTOCOL_VERSION}
 
@@ -230,12 +253,17 @@ def decide_g2(metrics: dict[str, float], round_: int = 0, thr: G2Thresholds = G2
 
     Returns:
         ``{gate, decision, reasons, thresholds, round}``; decision PASS, REPAIR, STOP_I3, BORDERLINE or PASS_WITH_CAVEAT.
+
+    Raises:
+        DataIntegrityError: a metric is missing, undefined or outside [0, 1], or ``round_`` is not an integer ≥ 0.
     """
-    iou_d, miou = float(metrics["IoU_damaged"]), float(metrics["mIoU_official"])
+    iou_d, miou = (_checked(metrics, k, 0.0, "G2") for k in ("IoU_damaged", "mIoU_official"))
+    if isinstance(round_, bool) or not isinstance(round_, numbers.Integral) or round_ < 0:
+        raise DataIntegrityError(f"G2: round must be an integer >= 0, got {round_!r}", context={"round": repr(round_)})
     reasons = [f"IoU_damaged = {iou_d:.4f}, mIoU = {miou:.4f} (round {round_})"]
     if iou_d >= thr.pass_iou_damaged and miou >= thr.pass_miou:
         decision = "PASS"
-        reasons.append(f"PASS: IoU_damaged ≥ {thr.pass_iou_damaged} and mIoU ≥ {thr.pass_miou}: the pipeline matches the literature")
+        reasons.append(f"PASS: IoU_damaged ≥ {thr.pass_iou_damaged} and mIoU ≥ {thr.pass_miou}: both project thresholds are met")
     elif iou_d < thr.repair_iou_damaged:
         decision = "REPAIR" if round_ == 0 else "STOP_I3"
         reasons.append(f"IoU_damaged < {thr.repair_iou_damaged}: " + ("one diagnostic round allowed (sar_aug_mode none vs physical_db, "
@@ -252,13 +280,20 @@ def decide_g3(delta: dict[str, Any], thr: G3Thresholds = G3) -> dict[str, Any]:
 
     Returns:
         ``{gate, decision, reasons, thresholds}``; decision PASS or STOP_I4.
+
+    Raises:
+        DataIntegrityError: Δ, its CI or a per-event Δ is missing, undefined or outside [-1, 1].
     """
-    improved = sorted(e for e, v in delta["per_event_diff"].items() if _finite(v) and v > 0)
-    ok_delta = _finite(delta["diff"]) and delta["diff"] >= thr.min_delta
-    ok_ci = _finite(delta["ci_low"]) and delta["ci_low"] > 0
+    _check_delta(delta, "G3")
+    per_event = delta.get("per_event_diff")
+    if per_event is None:
+        raise DataIntegrityError("G3: per_event_diff is missing; no decision is possible", context={"where": "G3"})
+    improved = sorted(e for e in per_event if _checked(per_event, e, -1.0, "G3 per_event_diff") > 0)
+    ok_delta = delta["diff"] >= thr.min_delta
+    ok_ci = delta["ci_low"] > 0
     ok_events = len(improved) >= thr.min_events_improved
     reasons = [f"Δ{thr.metric} = {_fmt(delta['diff'])} (≥ {thr.min_delta}: {ok_delta}), CI [{_fmt(delta['ci_low'])}; {_fmt(delta['ci_high'])}] "
-               f"(low > 0: {ok_ci}), improved events {improved} (≥ {thr.min_events_improved}: {ok_events})"]
+               f"(low > 0: {ok_ci}), improved events {improved} (≥ {thr.min_events_improved}: {ok_events})" + _incomplete_note(delta)]
     decision = "PASS" if ok_delta and ok_ci and ok_events else "STOP_I4"
     return {"gate": "G3", "decision": decision, "reasons": reasons, "thresholds": asdict(thr), "protocol": PROTOCOL_VERSION}
 
@@ -270,7 +305,8 @@ def pooled_paired_bootstrap(ref: pd.DataFrame, ours: pd.DataFrame, metric: str, 
     each resample weights the per-scene confusion sums of both tables identically.
 
     Returns:
-        ``{ref, ours, diff, ci_low, ci_high, frac_positive, n_scenes, n_boot, seed}``.
+        ``{ref, ours, diff, ci_low, ci_high, frac_positive, n_scenes, n_boot, n_boot_valid, n_boot_undefined, seed}``;
+        the CI uses the ``n_boot_valid`` replicates in which both values are defined.
 
     Raises:
         DataIntegrityError: the two tables do not cover the same tiles, or a tile has a different event / raw_id.
@@ -307,7 +343,8 @@ def pooled_paired_bootstrap(ref: pd.DataFrame, ours: pd.DataFrame, metric: str, 
     d = d[np.isfinite(d)]
     lo, hi = (float(x) for x in np.percentile(d, [2.5, 97.5])) if d.size else (math.nan, math.nan)
     return {"metric": metric, "ref": point_a, "ours": point_b, "diff": point_a - point_b, "ci_low": lo, "ci_high": hi,
-            "frac_positive": float((d > 0).mean()) if d.size else math.nan, "n_scenes": int(len(ev)), "n_boot": int(n_boot), "seed": int(seed)}
+            "frac_positive": float((d > 0).mean()) if d.size else math.nan, "n_scenes": int(len(ev)), "n_boot": int(n_boot),
+            "n_boot_valid": int(d.size), "n_boot_undefined": int(n_boot - d.size), "seed": int(seed)}
 
 
 def decide_e1(ref_metrics: dict[str, float], delta: dict[str, Any] | None = None, thr: E1Thresholds = E1) -> dict[str, Any]:
@@ -319,24 +356,29 @@ def decide_e1(ref_metrics: dict[str, float], delta: dict[str, Any] | None = None
 
     Returns:
         ``{gate, decision, reasons, thresholds, protocol}``; decision INVALID, COMPOSITION, PIPELINE_GAP or MIXED.
+
+    Raises:
+        DataIntegrityError: a metric or Δ is missing, undefined or out of range.
     """
-    u, f1_loc = float(ref_metrics[thr.metric]), float(ref_metrics["F1_loc"])
+    u, f1_loc = (_checked(ref_metrics, k, 0.0, "E1 reference") for k in (thr.metric, "F1_loc"))
     reasons = [f"reference {thr.metric} = {_fmt(u, 4)}, F1_loc = {_fmt(f1_loc, 4)}"]
     if delta is not None:
+        _check_delta(delta, "E1 reference − ours")
         reasons.append(f"Δ = reference − ours = {_fmt(delta['diff'], 4)}, 95% CI [{_fmt(delta['ci_low'], 4)}; {_fmt(delta['ci_high'], 4)}]")
-    if not (_finite(f1_loc) and f1_loc >= thr.min_f1_loc_valid):
+    if f1_loc < thr.min_f1_loc_valid:
         decision = "INVALID"
-        reasons.append(f"INVALID: reference F1_loc < {thr.min_f1_loc_valid}: the input does not match what the weights expect; not interpretable")
+        reasons.append(f"INVALID: reference F1_loc < {thr.min_f1_loc_valid}: the input may not match what the weights expect; not interpretable")
     elif u < thr.composition_below:
         decision = "COMPOSITION"
-        reasons.append(f"COMPOSITION: the published model itself stays below {thr.composition_below} on this test set; the G2 threshold "
-                       "taken from the 14-event literature is not attainable on the 11-event test (G2 = STOP_I3 stays as recorded)")
-    elif u >= thr.pipeline_gap_from and (delta is None or (_finite(delta["ci_low"]) and delta["ci_low"] > 0)):
+        reasons.append(f"COMPOSITION: the published model also stays below {thr.composition_below} on this test set. One model does not show "
+                       "that the threshold is out of reach, and the result does not identify the cause (G2 = STOP_I3 stays as recorded)")
+    elif u >= thr.pipeline_gap_from and (delta is None or delta["ci_low"] > 0):
         decision = "PIPELINE_GAP"
-        reasons.append(f"PIPELINE_GAP: the published model reaches ≥ {thr.pipeline_gap_from} on the same tiles; the gap is in the dmgcd pipeline")
+        reasons.append(f"PIPELINE_GAP: the published model reaches ≥ {thr.pipeline_gap_from} on the same tiles. The two models "
+                       "differ in architecture, training data and preprocessing, so the result does not identify the cause of the gap")
     else:
         decision = "MIXED"
-        reasons.append("MIXED: both the test composition and the pipeline contribute; report both, no further rule")
+        reasons.append("MIXED: none of the other rules holds; the result does not identify the cause")
     return {"gate": "E1", "decision": decision, "reasons": reasons, "thresholds": asdict(thr), "protocol": PROTOCOL_VERSION_E1}
 
 
@@ -444,7 +486,16 @@ def _g0_markdown(res: dict[str, Any], splits: Sequence[str]) -> str:
 
 # ------------------------------------------------------------------------------------------ helpers
 def _finite(x: Any) -> bool:
-    return isinstance(x, (int, float, np.floating)) and math.isfinite(float(x))
+    return isinstance(x, numbers.Real) and not isinstance(x, (bool, np.bool_)) and math.isfinite(float(x))
+
+
+def _incomplete_note(d: Mapping[str, Any]) -> str:
+    """Text for bootstrap replicates in which the metric was undefined in some or all events ('' when there are none)."""
+    inc, und = int(d.get("n_boot_incomplete") or 0), int(d.get("n_boot_undefined") or 0)
+    if not inc and not und:
+        return ""
+    return (f"; CI from {d.get('n_boot_valid')} of {d.get('n_boot')} resamples: {und} were undefined and dropped, {inc} average over "
+            "fewer events than the point estimate")
 
 
 def _fmt(x: Any, digits: int = 3) -> str:
@@ -480,7 +531,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     g2 = sub.add_parser("g2", help="official BRIGHT metrics on the official standard split")
     g2.add_argument("--run", type=Path, required=True)
     g2.add_argument("--round", type=int, default=0, help="0 = first training, 1 = after the single diagnostic round")
-    g3 = sub.add_parser("g3", help="pre-registered improvement vs A_r34")
+    g3 = sub.add_parser("g3", help="improvement vs A_r34 named in the protocol")
     g3.add_argument("--candidate", required=True)
     g3.add_argument("--baseline", required=True)
     e1 = sub.add_parser("e1", help="protocol 1.1: published BRIGHT UNet on the official test tiles (diagnostic of the G2 threshold)")

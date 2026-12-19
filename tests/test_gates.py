@@ -1,4 +1,4 @@
-"""dmgcd.gates: pre-registered decisions of G1 / G2 / G3 (thresholds of RESEARCH_PROTOCOL.md), loaders of both
+"""dmgcd.gates: decisions of G1 / G2 / G3 (thresholds of RESEARCH_PROTOCOL.md), loaders of both
 per-tile layouts and the CLI end to end on synthetic per-tile confusion files (no torch)."""
 
 from __future__ import annotations
@@ -41,13 +41,36 @@ def test_thresholds_match_protocol_text() -> None:
     (_d(-0.05, -0.08, -0.02), _d(-0.04, -0.07, -0.01), "STOP_I2"),   # SAR significantly harmful
     (_d(0.01, 0.005, 0.02), _d(0.01, -0.01, 0.03), "INCONCLUSIVE"),  # CI > 0 but Δ < 0.02
     (_d(0.00, -0.02, 0.02), _d(0.03, -0.01, 0.07), "INCONCLUSIVE"),  # Δ_ood ≥ 0.02 but CI covers 0
-    (_d(0.00, -0.02, 0.02), _d(math.nan, math.nan, math.nan), "STOP_I2"),
 ])
 def test_decide_g1(iid: dict, ood: dict, expected: str) -> None:
     dec = decide_g1({"test_iid": iid, "ood_test": ood})
     assert dec["decision"] == expected and dec["gate"] == "G1" and dec["thresholds"]["min_delta"] == 0.02
     with pytest.raises(DataIntegrityError):
         decide_g1({"test_iid": iid})
+
+
+BAD_DELTAS = [
+    _d(math.nan, math.nan, math.nan), _d(0.03, math.nan, 0.05), _d(0.03, 0.01, math.inf), _d(-math.inf, -0.02, 0.02),
+    _d(1.2, 0.01, 0.05), _d(0.03, -1.5, 0.05), _d(0.03, 0.05, 0.01), {**_d(0.03, 0.01, 0.05), "diff": None},
+    {**_d(0.03, 0.01, 0.05), "diff": True}, {"diff": 0.03, "ci_high": 0.05},
+]
+
+
+@pytest.mark.parametrize("bad", BAD_DELTAS)
+@pytest.mark.parametrize("split", ["test_iid", "ood_test"])
+def test_decide_g1_rejects_undefined_or_impossible_input(bad: dict, split: str) -> None:
+    """Until 2026-12-19 an undefined OOD result was recorded as STOP_I2. Missing data is not a negative result."""
+    other = {"test_iid": "ood_test", "ood_test": "test_iid"}[split]
+    for good in (_d(0.03, 0.01, 0.05), _d(0.00, -0.02, 0.02)):
+        with pytest.raises(DataIntegrityError):
+            decide_g1({split: bad, other: good})
+
+
+def test_decide_g1_accepts_negative_differences_and_the_published_values() -> None:
+    assert decide_g1({"test_iid": _d(-1.0, -1.0, -1.0), "ood_test": _d(-0.5, -0.9, 0.0)})["decision"] == "STOP_I2"
+    assert decide_g1({"test_iid": _d(0.141154, 0.095, 0.177), "ood_test": _d(0.008457, -0.068, 0.070)})["decision"] == "PASS"
+    assert decide_g1({"test_iid": _d(0.02, 1e-9, 0.04), "ood_test": _d(0.0, -0.1, 0.1)})["decision"] == "PASS"
+    assert decide_g1({"test_iid": _d(0.02, 0.0, 0.04), "ood_test": _d(0.0, -0.1, 0.1)})["decision"] == "STOP_I2"
 
 
 @pytest.mark.parametrize(("iou_d", "miou", "round_", "expected"), [
@@ -60,12 +83,41 @@ def test_decide_g2(iou_d: float, miou: float, round_: int, expected: str) -> Non
     assert dec["decision"] == expected and dec["round"] == round_
 
 
+@pytest.mark.parametrize(("iou_d", "miou"), [(math.nan, 0.62), (0.35, math.nan), (math.inf, 0.62), (0.35, -math.inf), (-0.01, 0.62),
+                                             (0.35, 1.01), (None, 0.62), ("0.35", 0.62), (True, 0.62)])
+@pytest.mark.parametrize("round_", [0, 1])
+def test_decide_g2_rejects_undefined_or_impossible_metrics(iou_d: object, miou: object, round_: int) -> None:
+    """NaN failed both comparisons and fell through to PASS_WITH_CAVEAT, which allows G3."""
+    with pytest.raises(DataIntegrityError):
+        decide_g2({"IoU_damaged": iou_d, "mIoU_official": miou}, round_)
+
+
+def test_decide_g2_missing_metric_bad_round_and_boundaries() -> None:
+    with pytest.raises(DataIntegrityError):
+        decide_g2({"IoU_damaged": 0.35}, 0)
+    for round_ in (-1, 0.5, True, None):
+        with pytest.raises(DataIntegrityError):
+            decide_g2({"IoU_damaged": 0.35, "mIoU_official": 0.62}, round_)
+    assert decide_g2({"IoU_damaged": 0.25, "mIoU_official": 0.62}, 1)["decision"] == "PASS_WITH_CAVEAT"
+    assert decide_g2({"IoU_damaged": 0.0, "mIoU_official": 1.0}, 1)["decision"] == "STOP_I3"
+    for iou_d, miou, round_, expected in ((0.204355, 0.615225, 0, "REPAIR"), (0.208925, 0.620428, 1, "STOP_I3")):  # published runs
+        assert decide_g2({"IoU_damaged": iou_d, "mIoU_official": miou}, round_)["decision"] == expected
+
+
 def test_decide_g3() -> None:
     ev = {"bata": 0.06, "marshall": 0.07, "noto": -0.01}
     assert decide_g3(_d(0.05, 0.01, 0.09, ev))["decision"] == "PASS"
     assert decide_g3(_d(0.049, 0.01, 0.09, ev))["decision"] == "STOP_I4"                    # Δ too small
     assert decide_g3(_d(0.08, -0.01, 0.15, ev))["decision"] == "STOP_I4"                    # CI covers 0
     assert decide_g3(_d(0.08, 0.02, 0.15, {"bata": 0.3, "marshall": -0.01, "noto": 0.0}))["decision"] == "STOP_I4"  # 1 of 3 events
+    for bad in BAD_DELTAS:
+        with pytest.raises(DataIntegrityError):
+            decide_g3({**bad, "per_event_diff": ev})
+    for per_event in ({**ev, "noto": math.nan}, {**ev, "noto": -2.0}):
+        with pytest.raises(DataIntegrityError):
+            decide_g3(_d(0.08, 0.02, 0.15, per_event))
+    with pytest.raises(DataIntegrityError):
+        decide_g3({"diff": 0.08, "ci_low": 0.02, "ci_high": 0.15})
 
 
 # ------------------------------------------------------------------------------------------ synthetic runs
