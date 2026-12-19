@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you refer to this study, please cite the technical report."
+title: "dmgcd: building damage from optical (pre) and SAR (post) imagery, a closed pre-registered study"
+type: software
+authors:
+  - name: "KnowledgeDock"
+repository-code: "https://github.com/freeknowledge2/dmgcd"
+preferred-citation:
+  type: report
+  title: "Does post-event SAR help building-damage mapping on unseen disasters? A pre-registered negative result on BRIGHT"
+  authors:
+    - name: "KnowledgeDock"
+  year: 2026
+  doi: "10.5281/zenodo.25422875"
+  institution:
+    name: "Zenodo"
