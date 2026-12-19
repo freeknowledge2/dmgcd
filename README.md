@@ -1,3 +1,5 @@
+English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md)
+
 # dmgcd — building damage from optical (pre) + SAR (post) imagery: a closed, pre-registered study
 
 **Status: closed (2026-12-02).** The research programme ended at gate G2 with the pre-registered outcome
