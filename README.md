@@ -1,4 +1,4 @@
-English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md) · Technical report (PDF): [docs/REPORT_EN.pdf](docs/REPORT_EN.pdf)
+English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md) · Technical report (PDF): [docs/REPORT_EN.pdf](docs/REPORT_EN.pdf) · DOI: [10.5281/zenodo.25422875](https://doi.org/10.5281/zenodo.25422875)
 
 # dmgcd — building damage from optical (pre) + SAR (post) imagery: a closed, pre-registered study
 
