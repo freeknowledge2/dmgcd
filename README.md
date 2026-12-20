@@ -5,8 +5,8 @@ English summary: [docs/SUMMARY_EN.md](docs/SUMMARY_EN.md) · Technical report (P
 **Status: closed (2026-12-02).** The research programme ended at gate G2 with the outcome **STOP_I3**:
 on the official BRIGHT split the IoU of the *damaged* class stayed below the project's own stopping threshold (0.25), so the
 pipeline is not developed further. G0 and part of G1 use runs that were finished before the rules were written, so the study as
-a whole was not pre-registered; see [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md) for this and other corrections
-(2026-12-19). All numbers below are read from the light result files in
+a whole was not pre-registered; see [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md) for this and other corrections.
+All numbers below are read from the light result files in
 [`results/`](results/); the figures are regenerated from them by [`tools/generate_github_figures.py`](tools/generate_github_figures.py).
 
 ## TL;DR (for non-specialists)
@@ -84,6 +84,9 @@ Seeds 0 and 1, `last.pt`. Rule: PASS if Δ ≥ 0.02 and the CI lower bound > 0 o
 +0.002, haiti-earthquake 0.000; OOD: bata-explosion −0.045, marshall-wildfire +0.036, noto-earthquake +0.035.
 Without la_palma the unweighted mean of the IID per-event Δ is +0.014 (a derived value, computed in the figure script;
 it is not a gate statistic).
+
+F1_destroyed on test_iid averages two events only (la_palma-volcano +0.526, turkey-earthquake +0.026); the other two have fewer than
+10,000 destroyed pixels.
 
 For scale: marking every building pixel as damaged gives a macro F1_any_damage of 0.074 on test_iid and 0.184 on ood_test. On
 ood_test both models score below that (added 2026-12-19, not part of the protocol).
@@ -191,14 +194,14 @@ python tools/kaggle/make_nb_g2.py --out dmgcd_g2.ipynb
 python tools/generate_github_figures.py
 ```
 
-Tests on 2026-12-19 (Windows 11, Python 3.13, CPU): **533 passed, 1 skipped**, 7 deselected by `-m "not gpu and not kaggle and not
-network"`.
+Tests on 2026-12-20 (Windows 11, Python 3.13, CPU): **535 passed, 1 skipped** (POSIX signals), 7 deselected by
+`-m "not gpu and not kaggle and not network"`.
 
 ## Data and licences
 
 BRIGHT: optical imagery and labels are CC-BY-NC-4.0 for most events (Maxar Open Data), SAR CC-BY-4.0; see
 [`LICENSES.md`](LICENSES.md) (generated from `configs/data_registry.yaml`). Models trained on BRIGHT are treated as
-non-commercial. The restricted events (mexico-hurricane, myanmar-hurricane, ukraine-conflict) are excluded from all
+non-commercial. The dataset page also names CC-BY-SA-4.0 in its metadata; this conflict is unresolved. The restricted events (mexico-hurricane, myanmar-hurricane, ukraine-conflict) are excluded from all
 runs. No imagery, tiles or weights are stored in this repository.
 
 ## Repository layout
@@ -232,7 +235,7 @@ także zdjęcie optyczne sprzed zdarzenia (dane BRIGHT). Przebieg zgodnie z prot
   0,209, czyli mniej niż próg projektu 0,25. Oznacza to decyzję **STOP_I3**.
 
 Badanie jako całość nie było prerejestrowane: G0 i część G1 korzystają z wcześniejszych runów (sprostowania:
-[`docs/CORRECTIONS.md`](docs/CORRECTIONS.md)). Własny potok nie jest dalej rozwijany. Otwarte pozostają dwie sprawy: ręczny przegląd wag DamageLoss i normalizacji
-pre/post oraz powtórzenie G1 na oficjalnym kodzie BRIGHT/ChangeMamba. Szczegóły:
+[`docs/CORRECTIONS.md`](docs/CORRECTIONS.md)). Własny potok nie jest dalej rozwijany. Otwarte pozostają dwie sprawy:
+ręczny przegląd wag DamageLoss i normalizacji pre/post oraz powtórzenie G1 na oficjalnym kodzie BRIGHT/ChangeMamba. Szczegóły:
 [`docs/RAPORT_G0_G2_STOP_I3.md`](docs/RAPORT_G0_G2_STOP_I3.md) (3 grudnia 2026 r. poprawiono w nim wyłącznie
 język, liczby i wnioski pozostały bez zmian).

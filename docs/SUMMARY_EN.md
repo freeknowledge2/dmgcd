@@ -13,6 +13,6 @@
 
 **Why publish it.** The per-event results show how much of an average gain can come from a single event, and how little three unseen events can settle.
 
-**Reproducibility.** 464 CPU tests pass. No data or weights are stored in the repo. Most optical BRIGHT imagery is CC-BY-NC-4.0. The research protocol and main report are in Polish.
+**Reproducibility.** The CPU tests need no data, weights or GPU. No imagery, tiles or weights are stored in the repository, and the training runs were not repeated. Most optical BRIGHT imagery is CC-BY-NC-4.0. The research protocol and main report are in Polish.
 
-**Licence.** All rights reserved (see LICENSE).
+**Licence.** Code: all rights reserved (see LICENSE). Technical report: CC BY 4.0.

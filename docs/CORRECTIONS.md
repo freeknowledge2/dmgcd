@@ -1,16 +1,12 @@
-# Corrections and clarifications (2026-12-19)
+# Corrections and clarifications (2026-12-19, extended 2026-12-20)
 
 This file corrects how the study was described. It changes no measurement, no threshold and no recorded decision: G1 = PASS,
 G2 round 0 = REPAIR, G2 round 1 = STOP_I3. These documents are kept as they were written: `RESEARCH_PROTOCOL.md`,
 `docs/AUDYT_PROJEKTU.md`, `docs/RAPORT_G0_G2_STOP_I3.md`, `docs/REPORT_EN.pdf` and everything in `results/`.
 
-Claude Code prepared the initial checks. Codex rechecked the event contrasts and G2 confusion matrices.
-A local Qwen3-4B model supplied a second implementation for selected arithmetic checks. These are software
-checks of archived results. Human review and independent training replication remain outstanding.
-
-**Windows reproduction.** Official split lists are pinned byte for byte. Switching from an older checkout
-can leave CRLF in otherwise unchanged files. Use a fresh checkout of this revision if the verifier reports
-CRLF. Do not edit the recorded hashes. The verifier also rejects repeated IDs within an individual list.
+The checks were done by AI tools on the published result files. Claude Code made the first pass. Codex repeated the G1 event
+contrasts and the G2 metrics, also with functions written by a local Qwen3-4B model. No training run was repeated. A human
+review of these corrections is still open.
 
 ## 1. Order of events
 
@@ -55,6 +51,8 @@ first audit rule would have stopped here.
 - The sign of the OOD mean depends on single events. Leaving out bata-explosion gives +0.035, marshall-wildfire −0.005,
   noto-earthquake −0.005. On `best.pt` it is −0.005.
 - Leaving out la_palma-volcano lowers the IID mean from +0.141 to +0.014.
+- F1_destroyed on test_iid (+0.276) averages two events only, la_palma-volcano (+0.526) and turkey-earthquake (+0.026). The other two
+  fall below the minimum number of destroyed pixels.
 - A rule that marks every building pixel as damaged has a macro F1_any_damage of 0.074 on test_iid and 0.184 on ood_test.
   On ood_test both models score lower (SAR 0.143, optical only 0.135). On test_iid only the SAR model scores higher (0.186, against 0.045 for optical only).
   This comparison was added after the results were known.
@@ -97,6 +95,9 @@ explain the low IoU_damaged. Answering that needs the G2 `class_weights.json` an
 - The bootstrap reports how many replicates were requested, valid, incomplete (fewer events than the point estimate) and undefined.
   The estimator is the same. For the published G1 intervals these counts are unknown: they need the per-scene confusion counts
   (`per_tile_counts_last.parquet` with `event`, `raw_id` and the 16 count columns `c_00` to `c_33`), which were not published.
+- The official split lists are checked byte by byte. A Windows checkout made before `.gitattributes` was changed keeps CRLF line
+  endings and fails that check; the error message now says so. Make a fresh checkout and leave the recorded hashes as they are.
+  An ID repeated within one list is now an error as well.
 - The stored decisions and the bootstrap numbers of the old and new code are identical on the same input.
 
 ## 7. Number corrections
