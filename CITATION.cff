@@ -7,10 +7,18 @@ authors:
 repository-code: "https://github.com/freeknowledge2/dmgcd"
 preferred-citation:
   type: report
-  title: "Does post-event SAR help building-damage mapping on unseen disasters? A pre-registered negative result on BRIGHT"
+  title: "Does post-event SAR help building-damage mapping on unseen disasters? A comparison on three held-out BRIGHT events"
+  version: "1.1"
   authors:
     - name: "KnowledgeDock"
   year: 2026
-  doi: "10.5281/zenodo.25422875"
   institution:
     name: "Zenodo"
+  doi: "10.5281/zenodo.25449170"
+references:
+  - type: report
+    title: "Does post-event SAR help building-damage mapping on unseen disasters? A pre-registered negative result on BRIGHT"
+    authors:
+      - name: "KnowledgeDock"
+    year: 2026
+    doi: "10.5281/zenodo.25422875"

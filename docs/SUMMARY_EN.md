@@ -1,5 +1,7 @@
 # dmgcd: summary in English
 
+[Report v1.1](https://doi.org/10.5281/zenodo.25449170) revises the interpretation of [version 1](https://doi.org/10.5281/zenodo.25422875) and adds [exploratory event comparisons](CORRECTIONS.md#exploratory-paired-comparisons-across-events). The archived measurements and decisions are unchanged.
+
 **Question.** Does adding post-event SAR to pre-event optical imagery improve building-damage mapping (intact / damaged / destroyed) on the BRIGHT dataset?
 
 **Method.** Decisions followed written rules with numeric thresholds (gates G0-G2). By the Git dates the rules were written before the G1 and G2 decisions were computed. G0 analysed finished runs, and G1 reused two of them as its SAR arm, so the study as a whole was not pre-registered. Details: [CORRECTIONS.md](CORRECTIONS.md).
