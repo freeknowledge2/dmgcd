@@ -4,7 +4,13 @@ This file corrects how the study was described. It changes no measurement, no th
 G2 round 0 = REPAIR, G2 round 1 = STOP_I3. These documents are kept as they were written: `RESEARCH_PROTOCOL.md`,
 `docs/AUDYT_PROJEKTU.md`, `docs/RAPORT_G0_G2_STOP_I3.md`, `docs/REPORT_EN.pdf` and everything in `results/`.
 
-The checks below were done by an AI assistant (Claude) working from the repository. They are not an independent review.
+Claude Code prepared the initial checks. Codex rechecked the event contrasts and G2 confusion matrices.
+A local Qwen3-4B model supplied a second implementation for selected arithmetic checks. These are software
+checks of archived results. Human review and independent training replication remain outstanding.
+
+**Windows reproduction.** Official split lists are pinned byte for byte. Switching from an older checkout
+can leave CRLF in otherwise unchanged files. Use a fresh checkout of this revision if the verifier reports
+CRLF. Do not edit the recorded hashes. The verifier also rejects repeated IDs within an individual list.
 
 ## 1. Order of events
 

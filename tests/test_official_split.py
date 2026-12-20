@@ -31,6 +31,24 @@ def _copy(tmp_path: Path) -> Path:
     return d
 
 
+def test_crlf_diagnostic_keeps_strict_checksum(tmp_path: Path) -> None:
+    """Explain a stale Windows checkout without accepting changed file bytes."""
+    d = _copy(tmp_path)
+    test = d / "test_set.txt"
+    test.write_bytes(test.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    with pytest.raises(DataIntegrityError, match="CRLF"):
+        load_official_lists(d)
+
+
+def test_same_split_duplicate_is_rejected(tmp_path: Path) -> None:
+    """An ID repeated within one list would inflate the sample count."""
+    d = _copy(tmp_path)
+    test = d / "test_set.txt"
+    test.write_bytes(test.read_bytes() + b"\n" + test.read_bytes().splitlines()[0])
+    with pytest.raises(DataLeakError, match="duplicate raw ID"):
+        load_official_lists(d, verify=False)
+
+
 def test_tampered_list_fails_checksum_and_overlap_is_a_leak(tmp_path: Path) -> None:
     d = _copy(tmp_path)
     with (d / "test_set.txt").open("a", encoding="utf-8") as f:
