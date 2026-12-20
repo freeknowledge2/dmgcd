@@ -169,6 +169,20 @@ def test_e1_thresholds_match_protocol_text() -> None:
 def test_decide_e1(iou_d: float, f1_loc: float, delta: dict | None, expected: str) -> None:
     dec = decide_e1({"IoU_damaged": iou_d, "F1_loc": f1_loc}, delta)
     assert dec["decision"] == expected and dec["protocol"] == PROTOCOL_VERSION_E1
+    text = " ".join(dec["reasons"])
+    assert "not attainable" not in text and "the gap is in" not in text and "contribute" not in text
+    assert expected == "INVALID" or "does not identify the cause" in text
+
+
+@pytest.mark.parametrize(("iou_d", "f1_loc", "delta"), [
+    (float("nan"), 0.88, None), (0.36, float("nan"), None), (1.2, 0.88, None), (0.36, -0.1, None),
+    (0.36, 0.88, {"diff": 0.15, "ci_low": float("nan"), "ci_high": 0.20}), (0.36, 0.88, {"diff": 0.15}),
+])
+def test_decide_e1_rejects_undefined_or_impossible_input(iou_d: float, f1_loc: float, delta: dict | None) -> None:
+    with pytest.raises(DataIntegrityError):
+        decide_e1({"IoU_damaged": iou_d, "F1_loc": f1_loc}, delta)
+    with pytest.raises(DataIntegrityError):
+        decide_e1({"IoU_damaged": 0.36})
 
 
 def test_pooled_paired_bootstrap_detects_gap_and_rejects_mismatch() -> None:
@@ -188,5 +202,6 @@ def test_pooled_paired_bootstrap_detects_gap_and_rejects_mismatch() -> None:
     a, b = pd.DataFrame(rows_a), pd.DataFrame(rows_b)
     res = pooled_paired_bootstrap(a, b, "IoU_damaged", n_boot=200)
     assert res["diff"] > 0.3 and res["ci_low"] > 0 and res["frac_positive"] == 1.0
+    assert (res["n_boot"], res["n_boot_valid"], res["n_boot_undefined"]) == (200, 200, 0)
     with pytest.raises(DataIntegrityError):
         pooled_paired_bootstrap(a, b.iloc[1:], "IoU_damaged", n_boot=10)

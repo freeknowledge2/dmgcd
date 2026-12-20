@@ -1,7 +1,7 @@
 """Build dmgcd_e1.ipynb: experiment E1 of RESEARCH_PROTOCOL.md 1.1 on Kaggle (one T4, inference only, ~0.5 h).
 
 The published BRIGHT UNet (Zenodo 15349462) is evaluated on the same official test tiles as G2 round 0, and
-``python -m dmgcd.gates e1`` takes the pre-registered decision (INVALID / COMPOSITION / PIPELINE_GAP / MIXED).
+``python -m dmgcd.gates e1`` takes the protocol 1.1 decision (INVALID / COMPOSITION / PIPELINE_GAP / MIXED).
 
 Inputs: dmgcd-code (with dmgcd.bright_reference), bright-tiles-512-v1 (frozen), bright-tiles-512-v1-buffer418; optionally
 the output of the G2 session (runs/A_official_s0/per_tile_counts_last.parquet) for the paired Δ = reference − round 0.
@@ -122,7 +122,7 @@ nb = {
         {"cell_type": "markdown", "metadata": {}, "source": [
             "# dmgcd - experiment E1 (protocol 1.1): published BRIGHT UNet on the dmgcd official test tiles\n",
             "Accelerator: GPU T4, Internet: On. Inputs: dmgcd-code (protocol 1.1), bright-tiles-512-v1, bright-tiles-512-v1-buffer418, ",
-            "optionally the G2 session output. Inference only (~0.5 h); the pre-registered decision is written to /kaggle/working/e1."]},
+            "optionally the G2 session output. Inference only (~0.5 h); the protocol 1.1 decision is written to /kaggle/working/e1."]},
         *[code(c) for c in CELLS],
     ],
     "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": {"name": "python"}},

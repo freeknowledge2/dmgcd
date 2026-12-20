@@ -66,8 +66,15 @@ def load_official_lists(directory: Path, *, verify: bool = True) -> dict[str, li
             want = src["files"][fname]["sha256"]
             got = hashlib.sha256(data).hexdigest()
             if got != want:
-                raise DataIntegrityError(f"{path}: sha256 {got} != pinned {want}", context={"path": str(path), "sha256": got, "pinned": want})
-        out[split] = [line.strip() for line in data.decode("utf-8").splitlines() if line.strip()]
+                hint = ""
+                if hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == want:
+                    hint = ". CRLF checkout detected. Use a fresh checkout with LF line endings."
+                raise DataIntegrityError(f"{path}: sha256 {got} != pinned {want}{hint}",
+                                         context={"path": str(path), "sha256": got, "pinned": want})
+        ids = [line.strip() for line in data.decode("utf-8").splitlines() if line.strip()]
+        if len(set(ids)) != len(ids):
+            raise DataLeakError(f"duplicate raw ID within {fname}", context={"path": str(path)})
+        out[split] = ids
     seen: dict[str, str] = {}
     dup = []
     for split, ids in out.items():

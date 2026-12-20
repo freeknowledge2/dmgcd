@@ -255,22 +255,24 @@ def run_tiles(name: str, tiles: pd.DataFrame) -> RunTiles:
     return RunTiles(name=name, keys=keys, counts=g.to_numpy(dtype=np.float64), events=np.array([k[0] for k in keys]))
 
 
-def _macro_per_resample(rt: RunTiles, weights: np.ndarray, events: Sequence[str], metric: str) -> np.ndarray:
+def _per_event_resamples(rt: RunTiles, weights: np.ndarray, events: Sequence[str], metric: str) -> np.ndarray:
+    """``(n_boot, n_events)`` metric values; NaN where a replicate has no positive GT pixel of that event."""
     vals = []
     for e in events:
         idx = np.flatnonzero(rt.events == e)
         conf = weights[:, idx] @ rt.counts[idx]                       # (n_boot, 16)
         vals.append(research_metrics_batch(conf)[metric])
-    if not vals:
-        return np.full(weights.shape[0], np.nan)
-    with np.errstate(all="ignore"):
-        stacked = np.stack(vals, axis=1)
-        ok = ~np.isnan(stacked)
-        return np.where(ok.any(axis=1), np.nansum(stacked, axis=1) / np.maximum(ok.sum(axis=1), 1), np.nan)
+    return np.stack(vals, axis=1) if vals else np.empty((weights.shape[0], 0))
+
+
+def _macro(per_event: np.ndarray) -> np.ndarray:
+    """Mean over the events defined in each replicate (NaN when none is)."""
+    ok = ~np.isnan(per_event)
+    return np.where(ok.any(axis=1), np.nansum(per_event, axis=1) / np.maximum(ok.sum(axis=1), 1), np.nan)
 
 
 def _point_macro(rt: RunTiles, events: Sequence[str], metric: str) -> float:
-    return float(_macro_per_resample(rt, np.ones((1, rt.counts.shape[0])), events, metric)[0])
+    return float(_macro(_per_event_resamples(rt, np.ones((1, rt.counts.shape[0])), events, metric))[0])
 
 
 def paired_macro_bootstrap(runs_x: Sequence[RunTiles], runs_y: Sequence[RunTiles], metric: str, *, n_boot: int = 1000, seed: int = 0,
@@ -286,7 +288,14 @@ def paired_macro_bootstrap(runs_x: Sequence[RunTiles], runs_y: Sequence[RunTiles
 
     Returns:
         ``{metric, diff, x_mean, y_mean, x_per_run, y_per_run, median, ci_low, ci_high, frac_positive, p_boot, n_boot,
-        seed, events, n_clusters, per_event_diff}``.
+        n_boot_valid, n_boot_incomplete, n_boot_undefined, n_boot_undefined_per_event, seed, events, n_clusters,
+        per_event_diff}``.
+
+        An event can lose all its positive GT pixels in a replicate. Such a replicate averages over the remaining
+        events (``n_boot_incomplete``: defined in some events but not all, or not in every run), so it estimates a
+        different mean than the point estimate. A replicate without any defined value in some run is dropped
+        (``n_boot_undefined``); the CI and ``frac_positive`` use the other ``n_boot_valid`` = ``n_boot`` −
+        ``n_boot_undefined`` replicates.
 
     Raises:
         DataIntegrityError: runs on different scenes, no runs, or an unknown metric.
@@ -318,10 +327,12 @@ def paired_macro_bootstrap(runs_x: Sequence[RunTiles], runs_y: Sequence[RunTiles
         draws = rng.integers(0, idx.size, size=(n_boot, idx.size))
         for b in range(n_boot):
             weights[b, idx] = np.bincount(draws[b], minlength=idx.size)
-    bx = np.mean([_macro_per_resample(r, weights, events, metric) for r in runs_x], axis=0)
-    by = np.mean([_macro_per_resample(r, weights, events, metric) for r in runs_y], axis=0)
-    diffs = bx - by
-    diffs = diffs[~np.isnan(diffs)]
+    ex = [_per_event_resamples(r, weights, events, metric) for r in runs_x]
+    ey = [_per_event_resamples(r, weights, events, metric) for r in runs_y]
+    diffs = np.mean([_macro(v) for v in ex], axis=0) - np.mean([_macro(v) for v in ey], axis=0)
+    valid = ~np.isnan(diffs)
+    diffs = diffs[valid]
+    undefined = np.any([np.isnan(v) for v in (*ex, *ey)], axis=0)     # (n_boot, n_events): undefined in at least one run
     x_point = [_point_macro(r, events, metric) for r in runs_x]
     y_point = [_point_macro(r, events, metric) for r in runs_y]
     point = float(np.mean(x_point) - np.mean(y_point)) if events else math.nan
@@ -339,7 +350,10 @@ def paired_macro_bootstrap(runs_x: Sequence[RunTiles], runs_y: Sequence[RunTiles
     return {"metric": metric, "diff": point, "x_mean": float(np.mean(x_point)) if events else math.nan,
             "y_mean": float(np.mean(y_point)) if events else math.nan, "x_per_run": dict(zip([r.name for r in runs_x], x_point)),
             "y_per_run": dict(zip([r.name for r in runs_y], y_point)), "median": med, "ci_low": lo, "ci_high": hi, "frac_positive": frac,
-            "p_boot": p, "n_boot": int(n_boot), "seed": int(seed), "events": events, "n_clusters": int(n), "per_event_diff": per_event_diff}
+            "p_boot": p, "n_boot": int(n_boot), "n_boot_valid": int(valid.sum()),
+            "n_boot_incomplete": int((valid & undefined.any(axis=1)).sum()), "n_boot_undefined": int((~valid).sum()),
+            "n_boot_undefined_per_event": {e: int(undefined[:, i].sum()) for i, e in enumerate(events)}, "seed": int(seed), "events": events,
+            "n_clusters": int(n), "per_event_diff": per_event_diff}
 
 
 def _per_event_from_run(rt: RunTiles) -> pd.DataFrame:

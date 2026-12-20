@@ -15,18 +15,18 @@ TEXT_NAMES = {".gitignore", ".gitattributes"}
 MOJIBAKE = tuple(
     "".join(map(chr, cps))
     for cps in (
-        (0xE2, 0x20AC),                           # "â€": lead of en/em dash and quotes
-        (0x0139,), (0x0102,), (0x00C2,),          # "Ĺ", "Ă", "Â" (cp1250 / cp1252 lead bytes)
-        (0x252C,), (0xD4, 0xF6),                  # "┬", "Ôö" (cp852 console)
+        (0xE2, 0x20AC),                           # lead of en/em dash and quotes read as cp1252
+        (0x0139,), (0x0102,), (0x00C2,),          # cp1250 / cp1252 lead bytes
+        (0x252C,), (0xD4, 0xF6),                  # cp852 console
         (0xFFFD,),                                # replacement character
     )
 )
-# Lead bytes alone are too broad ("Ä" is a real letter); match them only with a typical continuation character.
+# Lead bytes alone are too broad (U+00C4 is a real letter); match them only with a typical continuation character.
 LEADS = {chr(0xC3), chr(0xC5), chr(0xC4)}
-CONT = set(map(chr, range(0x80, 0xC0))) | set("€‚ƒ„…†‡ˆ‰Š‹Œ"
+CONT = set(map(chr, range(0x80, 0xC0))) | {chr(0x0102), chr(0x0139)} | set("€‚ƒ„…†‡ˆ‰Š‹Œ"
                                               "Ž‘’“”•–—˜™š›"
                                               "œžŸˇ˘ŁĄŞŻłąş"
-                                              "ĽľżŔĂĹĆČĘĚĎĐ"
+                                              "ĽľżŔĆČĘĚĎĐ"
                                               "ŃŇŐŘŮŰŢŕăĺćč"
                                               "ęěďđńňőřůűţ˙")
 
