@@ -4,7 +4,7 @@ This file corrects how the study was described. It changes no measurement, no th
 G2 round 0 = REPAIR, G2 round 1 = STOP_I3. These documents are kept as they were written: `RESEARCH_PROTOCOL.md`,
 `docs/AUDYT_PROJEKTU.md`, `docs/RAPORT_G0_G2_STOP_I3.md`, `docs/REPORT_EN.pdf` and everything in `results/`.
 
-The checks were done by AI tools on the published result files. Claude Code made the first pass. Codex repeated the G1 event
+KnowledgeDock directed the project and oversaw testing. The checks below used published result files. Claude Code made the first pass. Codex repeated the G1 event
 contrasts and the G2 metrics, also with functions written by a local Qwen3-4B model. No training run was repeated. A human
 review of these corrections is still open.
 
@@ -108,3 +108,31 @@ explain the low IoU_damaged. Answering that needs the G2 `class_weights.json` an
 | RAPORT: G2 round 0, last, background IoU | 0,960 | 0,959 | 0.95947 in `results/g2/decision_round0/decision.json` |
 
 No decision depends on either number.
+
+## Exploratory paired comparisons across events
+
+Run the following command at the repository root with Python 3.10+ and pytest. It prints event differences,
+leave-one-event-out results, exact tail counts and SHA-256 digests of the six input files.
+
+```sh
+python -m pytest -q -s tests/test_event_comparisons.py
+```
+
+| Comparison | Events | Difference | Two-sided tail | p | Holm p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| G1, test_iid, any-damage F1 | 4 | +0.14115 | 4/16 | 0.2500 | 0.75 |
+| G1, ood_test, any-damage F1 | 3 | +0.00846 | 8/8 | 1.0000 | 1.00 |
+| G2, pooled damaged-class IoU | 11 | +0.00457 | 1900/2048 | 0.9277 | 1.00 |
+
+G1 subtracts optical-only F1 from SAR F1 within seed and event, then averages over seeds and events.
+G2 subtracts round 0 from round 1. For each assignment the test swaps whole confusion matrices within
+events and recomputes IoU from pooled counts. Averaging event IoUs would change the estimand.
+
+Each test enumerates every possible within-event swap and counts absolute differences at least as large as observed.
+The p-values assume that all these assignments are equally likely under the null. The events were selected,
+and each comparison shares trained models across events. Exchangeability is an assumption. With only three
+held-out events, even perfect agreement in direction gives a two-sided p-value of at least 0.25.
+
+The Holm adjustment covers these three exploratory comparisons only. They were chosen after the results were
+known. They do not establish equivalence or change the original decisions. The scene bootstrap answers a
+different question because it keeps the events fixed.

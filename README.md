@@ -9,6 +9,8 @@ a whole was not pre-registered; see [`docs/CORRECTIONS.md`](docs/CORRECTIONS.md)
 All numbers below are read from the light result files in
 [`results/`](results/); the figures are regenerated from them by [`tools/generate_github_figures.py`](tools/generate_github_figures.py).
 
+See the [paired event comparisons](docs/CORRECTIONS.md#exploratory-paired-comparisons-across-events) for exact tests and reproduction instructions.
+
 ## TL;DR (for non-specialists)
 
 - **Task.** After a disaster we want a per-pixel map of buildings: *intact*, *damaged* or *destroyed*. The input is a
