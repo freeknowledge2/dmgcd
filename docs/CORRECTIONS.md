@@ -2,7 +2,10 @@
 
 This file corrects how the study was described. It changes no measurement, no threshold and no recorded decision: G1 = PASS,
 G2 round 0 = REPAIR, G2 round 1 = STOP_I3. These documents are kept as they were written: `RESEARCH_PROTOCOL.md`,
-`docs/AUDYT_PROJEKTU.md`, `docs/RAPORT_G0_G2_STOP_I3.md`, `docs/REPORT_EN.pdf` and everything in `results/`.
+`docs/AUDYT_PROJEKTU.md`, `docs/RAPORT_G0_G2_STOP_I3.md` and everything in `results/`.
+
+`docs/REPORT_EN.pdf` now holds the revised report, [version 1.1](https://doi.org/10.5281/zenodo.25449170).
+[Version 1](https://doi.org/10.5281/zenodo.25422875) remains available on Zenodo and in the Git history.
 
 KnowledgeDock directed the project and oversaw testing. The checks below used published result files. Claude Code made the first pass. Codex repeated the G1 event
 contrasts and the G2 metrics, also with functions written by a local Qwen3-4B model. No training run was repeated. A human
@@ -27,7 +30,7 @@ computer and no independent timestamp is available. The study as a whole was not
 - The SAR arm of G1 reuses two of those runs (A_r34, seeds 0 and 1). Their results were known when the G1 rule was written.
   Only the optical-only runs were new.
 
-Current descriptions therefore no longer use "pre-registered". The published report keeps its original title.
+Current descriptions therefore no longer use "pre-registered". Version 1 of the report keeps its original title.
 
 ## 2. The G1 rule in the audit and in the protocol differ
 
