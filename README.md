@@ -221,7 +221,7 @@ permission is granted to copy, modify, distribute or use it commercially without
 See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). Third-party data, weights and code keep their own licences
 (see [`LICENSES.md`](LICENSES.md) above).
 
-The technical report [`docs/REPORT_EN.pdf`](docs/REPORT_EN.pdf) is licensed under
+The technical report, version 1.1 ([`docs/REPORT_EN.pdf`](docs/REPORT_EN.pdf)), is licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the code remains all rights reserved.
 
 ## Podsumowanie (PL)
