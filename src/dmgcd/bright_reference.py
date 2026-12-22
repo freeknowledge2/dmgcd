@@ -19,7 +19,7 @@ was not attainable on this test set.
 
 License: the published weights are trained on all 14 BRIGHT events, including the restricted ones (registry entry
 ``bright_official_weights``, ``research_ok: restricted``), so ``eval`` requires ``--allow-restricted-eval``.
-Exit codes as in CLAUDE.md: 2 no GPU with ``--require-gpu``, 3 bad weights / data, 4 license, 5 disk, 9 Zenodo.
+Exit codes as in AGENTS.md: 2 no GPU with ``--require-gpu``, 3 bad weights / data, 4 license, 5 disk, 9 Zenodo.
 """
 
 from __future__ import annotations

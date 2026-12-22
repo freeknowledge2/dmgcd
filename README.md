@@ -212,7 +212,7 @@ runs. No imagery, tiles or weights are stored in this repository.
 - `configs/` — data, training and augmentation configs (baseline configs frozen by hash tests).
 - `tools/kaggle/` — notebook generators; `tools/generate_github_figures.py` — README figures.
 - `results/` — light result files (JSON/CSV/MD) of G0–G2; `docs/` — report, audit, figures.
-- `AGENTS.md` / `CLAUDE.md` — working instructions for coding agents (kept as used during the project).
+- `AGENTS.md` — working instructions for coding agents (kept as used during the project).
 
 ## Licence and copyright
 
