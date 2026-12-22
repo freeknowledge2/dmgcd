@@ -37,3 +37,5 @@ Każdy CLI: main() opakowane @cli_entry, które mapuje wyjątki na kody, loguje 
 - Obowiązuje RESEARCH_PROTOCOL.md: cel naukowy, metryki pierwszorzędowe (makro po zdarzeniach, last.pt), bramki G0–G3 z progami zarejestrowanymi z góry i kryteriami STOP.
 - Do przejścia G0–G2 zakaz nowych funkcji infrastruktury, pakowania, kodeków, torów licencyjnych, demo i orkiestracji. Tor komercyjny (C-commercial, UrbanSARFloods) jest nieaktywny.
 - Nie zmieniaj configs/train_A.yaml, train_A_noshift.yaml ani train_B_*.yaml (config_hash istniejących runów pilnuje tests/test_research_configs.py).
+## Podpisy AI
+- Nie dodawaj „Generated with/by Claude Code”, „Co-Authored-By: Claude” ani linków do sesji i wątków claude.ai w commitach, opisach PR i issue, komentarzach i plikach.
