@@ -122,7 +122,7 @@ py -3 tools\research_v2\plan_steps_v2.py --x00-report C:\dev\_kaggle_stage\dmgcd
 
 ## 6. Ponowne użycie danych między sesjami (bez publikacji)
 
-- Dane R-core (ok. 8–11 GB, ESTIMATED; dokładną wartość podaje `plan.json` w K01) leżą w wyniku **prywatnego** notebooka `dmgcd-v2-k01-data`.
+- Dane R-core (17,8 GB po rozpakowaniu; na Kaggle zapisane jako trzy pakiety ZIP, 10,6 GB, K01 z 2026-12-30) leżą w wyniku **prywatnego** notebooka `dmgcd-v2-k01-data`. `plan.json` nie jest pobierany lokalnie: zawiera rozmiary masek per zdarzenie (AUD-04).
 - Kolejne notebooki dostają go jako wejście (`kernel_sources`), bez ponownego pobierania z HF. Wynik notebooka trwa, dopóki istnieje wersja notebooka, i liczy się do limitu 20 GB `/kaggle/working`.
 - **Nie zmieniaj notebooka K01 na publiczny.** Upublicznienie notebooka upublicznia jego wynik, czyli obrazy BRIGHT na CC BY-NC 4.0 (Maxar) oraz zdarzenia z licencją UNKNOWN (hawaii, marshall, noto). Skrypt odmawia push notebooka z `is_private` innym niż `true`.
 - Ewentualny prywatny Kaggle Dataset z wyniku K01 to osobna decyzja właściciela; nic go nie tworzy automatycznie.

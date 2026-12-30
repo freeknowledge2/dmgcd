@@ -29,7 +29,9 @@ def test_fetch_pattern_excludes_label_statistics() -> None:
     pat = fetch_pattern()
     for denied in ("k01/bright_v2/DATASET_MANIFEST.json", "bright_v2/composition.csv", "DATASET_MANIFEST.json", "composition.csv",
                    "k01/bright_v2/train/turkey-earthquake_00000001_building_damage.tif", "x00/smoke/run_m/last.pt",
-                   "folds/fold_stats_B.json"):
+                   "folds/fold_stats_B.json",
+                   # plan.json holds per-event compressed mask sizes (target_compressed), a proxy of labelled area (K01 2026-12-30)
+                   "k01/plan/plan.json"):
         assert not pat.search(denied), denied
     for allowed in ("k01/DATASET_MANIFEST_REDACTED.json", "k01/stage_report.json", "k02/folds/fold_B.txt", "k02/folds/fold_stats_TA.json",
                     "k02/folds/folds_v2_frozen.json", "x00/x00_summary.json"):

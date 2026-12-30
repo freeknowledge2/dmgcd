@@ -50,7 +50,7 @@ $Slugs = @{ K00 = 'dmgcd-v2-k00-env'; K01 = 'dmgcd-v2-k01-data'; K02 = 'dmgcd-v2
 $Previous = @{ K00 = @(); K01 = @('K00'); K02 = @('K00', 'K01'); K03 = @('K00', 'K01', 'K02'); X00 = @('K00', 'K01', 'K02', 'K03') }
 # Light artefacts only (no .tif / .pt / .pth). Label statistics never leave Kaggle (AUD-04): DATASET_MANIFEST.json and
 # composition.csv (per-tile / per-event pixel and component counts) are NOT fetched, only DATASET_MANIFEST_REDACTED.json.
-$FetchPattern = '(^|/)(stage_report\.json|stage_log\.txt|env\.json|plan\.json|DATASET_MANIFEST_REDACTED\.json|prepare_report\.json|' +
+$FetchPattern = '(^|/)(stage_report\.json|stage_log\.txt|env\.json|DATASET_MANIFEST_REDACTED\.json|prepare_report\.json|' +
     'folds_v2_frozen\.json|fold_[TAB]\.txt|dataset_lock\.json|access_policy_frozen\.json|fold_stats_TA\.json|weights_fetch\.json|' +
     'x00_summary\.json|gpu_util\.csv|microbench_[^/]*\.json|budget_log\.jsonl|run_manifest\.json|train_summary\.json|provenance\.json|' +
     'report[^/]*\.json|per_tile_counts\.csv|eval_summary\.json|[^/]+\.yaml|logs/[^/]+\.txt)$'
