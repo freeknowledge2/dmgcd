@@ -207,7 +207,7 @@ class Stage:
                 if STAGES.index(name) < STAGES.index("K02"):
                     continue
                 theirs = rep.get("code", {}).get("sha256", {})
-                diff = [k for k in PINNED_FROM_K02 if theirs.get(k) != mine.get(k)]
+                diff = [k for k in PINNED_FROM_K02 if theirs.get(k) not in eol_variant_sha256(self.repo / k, mine.get(k))]
                 if diff:
                     self.block(f"{name} ran with different frozen-protocol files {diff} than this stage: the draw and its checks must use the "
                                "same pre-registration, fold rule and access policy")
@@ -256,6 +256,21 @@ class Stage:
         self.log(f"===== stage {self.name} VERDICT {v} ({self.elapsed_s() / 60:.1f} min)")
         self._log.close()
         return v
+
+
+def eol_variant_sha256(path: Path, own: str | None) -> set[str | None]:
+    """sha256 values that count as the same file as ``path``: its own hash and, for a text file, the hashes of the same bytes
+    with LF and with CRLF line endings. A Windows checkout with ``core.autocrlf`` may hand a stage either form (K02 run
+    9a40d132 hashed the CRLF form, later stages get LF from ``.gitattributes``); any other byte difference still differs."""
+    import hashlib
+
+    out: set[str | None] = {own}
+    if path.is_file():
+        raw = path.read_bytes()
+        if b"\0" not in raw:
+            lf = raw.replace(b"\r\n", b"\n")
+            out |= {hashlib.sha256(lf).hexdigest(), hashlib.sha256(lf.replace(b"\n", b"\r\n")).hexdigest()}
+    return out
 
 
 def code_identity(repo: Path) -> dict[str, Any]:
