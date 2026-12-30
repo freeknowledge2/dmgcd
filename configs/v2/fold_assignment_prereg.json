@@ -1,6 +1,6 @@
 {
  "schema": "dmgcd.fold_prereg_v2/1",
- "status": "PENDING_OWNER_APPROVAL",
+ "status": "APPROVED",
  "purpose": "Pre-registration of the event-fold draw of DMGCD 2.0 (P02-3). Frozen and approved by the owner BEFORE the draw; the freeze tool refuses to draw unless status is APPROVED and every sha256 below still matches.",
  "algorithm": {
   "module": "src/dmgcd/folds_v2.py",
@@ -57,9 +57,9 @@
  ],
  "amendments_document": "docs/research_v2/PROTOCOL_AMENDMENTS_A1_A3.md",
  "approval": {
-  "approved_by": null,
-  "approved_at": null,
-  "core_sha256": null,
-  "amendments_sha256": null
+  "approved_by": "Antek",
+  "approved_at": "2026-12-30T20:26:19+00:00",
+  "core_sha256": "17a5fdac232171213c53027d521c2aff5880cfb9954e21918a1a459d4f2c46b4",
+  "amendments_sha256": "27668908640cb97a97a390266b818de621cd45645188707112e1c2c977758883"
  }
 }
