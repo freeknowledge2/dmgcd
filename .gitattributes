@@ -7,3 +7,6 @@
 *.tif binary
 *.parquet binary
 *.pt binary
+# Frozen configs are hashed on Kaggle: keep LF in every checkout and code snapshot (core.autocrlf on Windows).
+configs/v2/** text eol=lf
+*.json text eol=lf
