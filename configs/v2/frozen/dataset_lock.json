@@ -1,0 +1,25 @@
+{
+ "dataset_manifest_sha256": "8432f843dba9f50d88c233b1de6fbb150dc78e627efa3cb9d8a5a69166ffe0fb",
+ "fold_prereg_sha256": "49e44ac32cc7e698d949463b60fa94eb1f41bb37adaace003a1746ec34d479cc",
+ "folds_sha256": "12aa61516cca2dd62d535e69080c0c56105e10b728eef72892077e84c2fe0e0e",
+ "lists": {
+  "2962143b9610db448929cbf0fb5df083350dc6251765bf6c56f4d69606efb45f": {
+   "file": "fold_A.txt",
+   "name": "fold_A",
+   "role": "selection"
+  },
+  "7cc78cb366d9b0937d4b0818fc237b6f29f3c6716857ce24b620c72e8f33c964": {
+   "file": "fold_B.txt",
+   "name": "fold_B",
+   "role": "decision"
+  },
+  "9a9b94ad5cacd11d28a8b86d5564f1fdfe0cecd40ba89f9cd9af44d1ceb080f3": {
+   "file": "fold_T.txt",
+   "name": "fold_T",
+   "role": "train"
+  }
+ },
+ "note": "DMGCD 2.0 folds frozen by freeze_folds_v2.py (K02)",
+ "schema": "dmgcd.dataset_lock_v2/1",
+ "status": "FROZEN"
+}

@@ -1,0 +1,153 @@
+{
+  "schema": "dmgcd.folds_v2/1",
+  "rule": {
+    "n_a": 3,
+    "n_b": 3,
+    "design": "nested",
+    "min_components": 50,
+    "min_supported_events": 3,
+    "large_events": [
+      "turkey-earthquake",
+      "la_palma-volcano",
+      "morocco-earthquake"
+    ],
+    "max_large_per_fold": 1,
+    "min_train_tile_share": 0.4,
+    "min_hazards_per_fold": 2,
+    "seed": 20261216,
+    "excluded_from_eval": []
+  },
+  "composition_sha256": "3238c3492ad8d45a6cc84cf05544832ea809f48f16fdd228a239cb57eeb8177e",
+  "composition_sources": [
+    "DATASET_MANIFEST.json sha256 8432f843dba9f50d88c233b1de6fbb150dc78e627efa3cb9d8a5a69166ffe0fb minus 7 pre-draw excluded tiles"
+  ],
+  "n_valid_partitions": 184,
+  "drawn_index": 96,
+  "T": [
+    "beirut-explosion",
+    "hawaii-wildfire",
+    "la_palma-volcano",
+    "libya-flood",
+    "turkey-earthquake"
+  ],
+  "A": [
+    "congo-volcano",
+    "haiti-earthquake",
+    "marshall-wildfire"
+  ],
+  "B": [
+    "bata-explosion",
+    "morocco-earthquake",
+    "noto-earthquake"
+  ],
+  "campaign1_train": [
+    "beirut-explosion",
+    "hawaii-wildfire",
+    "la_palma-volcano",
+    "libya-flood",
+    "turkey-earthquake"
+  ],
+  "campaign1_select": [
+    "congo-volcano",
+    "haiti-earthquake",
+    "marshall-wildfire"
+  ],
+  "campaign2_train": [
+    "beirut-explosion",
+    "congo-volcano",
+    "haiti-earthquake",
+    "hawaii-wildfire",
+    "la_palma-volcano",
+    "libya-flood",
+    "marshall-wildfire",
+    "turkey-earthquake"
+  ],
+  "campaign2_decide": [
+    "bata-explosion",
+    "morocco-earthquake",
+    "noto-earthquake"
+  ],
+  "hazard": {
+    "bata-explosion": "explosion",
+    "beirut-explosion": "explosion",
+    "congo-volcano": "volcano",
+    "haiti-earthquake": "earthquake",
+    "hawaii-wildfire": "wildfire",
+    "la_palma-volcano": "volcano",
+    "libya-flood": "flood",
+    "marshall-wildfire": "wildfire",
+    "morocco-earthquake": "earthquake",
+    "noto-earthquake": "earthquake",
+    "turkey-earthquake": "earthquake"
+  },
+  "access": {
+    "B": "no access in campaign 1 (training, evaluation, logging); decision only, models frozen, last.pt",
+    "A": "selection of architecture, hyperparameters and cut-offs; never used to report H1/H2",
+    "holdouts": "see holdout_manifest.json and dmgcd.access_lock"
+  },
+  "folds_sha256": "ab0d30dbcd572083999ca349bae0e105906d9fe87dcd89215cbc7382b8838e43",
+  "status": "FROZEN",
+  "dataset_manifest_sha256": "8432f843dba9f50d88c233b1de6fbb150dc78e627efa3cb9d8a5a69166ffe0fb",
+  "prereg_sha256": "49e44ac32cc7e698d949463b60fa94eb1f41bb37adaace003a1746ec34d479cc",
+  "prereg_approval": {
+    "core_sha256": "17a5fdac232171213c53027d521c2aff5880cfb9954e21918a1a459d4f2c46b4",
+    "code_sha256": "f38a40ca30c81d0b7cf49fc503f466043aa120c5ea0c89f9b3de347b9284339d",
+    "amendments_sha256": "27668908640cb97a97a390266b818de621cd45645188707112e1c2c977758883",
+    "approved_by": "Antek",
+    "approved_at": "2026-12-30T20:26:19+00:00"
+  },
+  "pre_draw_exclusions": {
+    "source": "validation.cross_event_near_duplicates",
+    "pairs": [
+      [
+        "bata-explosion_00000043",
+        "morocco-earthquake_00000361",
+        1.481
+      ],
+      [
+        "congo-volcano_00000117",
+        "morocco-earthquake_00000217",
+        1.904
+      ],
+      [
+        "congo-volcano_00000117",
+        "morocco-earthquake_00000266",
+        3.848
+      ],
+      [
+        "congo-volcano_00000117",
+        "morocco-earthquake_00000467",
+        1.512
+      ],
+      [
+        "congo-volcano_00000121",
+        "morocco-earthquake_00000266",
+        3.497
+      ]
+    ],
+    "tile_ids": [
+      "bata-explosion_00000043",
+      "congo-volcano_00000117",
+      "congo-volcano_00000121",
+      "morocco-earthquake_00000217",
+      "morocco-earthquake_00000266",
+      "morocco-earthquake_00000361",
+      "morocco-earthquake_00000467"
+    ],
+    "n_tiles": 7,
+    "composition_effective_sha256": "3238c3492ad8d45a6cc84cf05544832ea809f48f16fdd228a239cb57eeb8177e"
+  },
+  "post_draw_checks": {
+    "disjoint_events": true,
+    "cross_fold_geo_overlaps": [],
+    "cross_fold_near_duplicates": [],
+    "cross_fold_ahash_collisions_unconfirmed": 10,
+    "all_tiles_assigned_once": true,
+    "manifest_validation_problems": 0
+  },
+  "list_sha256": {
+    "fold_T": "9a9b94ad5cacd11d28a8b86d5564f1fdfe0cecd40ba89f9cd9af44d1ceb080f3",
+    "fold_A": "2962143b9610db448929cbf0fb5df083350dc6251765bf6c56f4d69606efb45f",
+    "fold_B": "7cc78cb366d9b0937d4b0818fc237b6f29f3c6716857ce24b620c72e8f33c964"
+  }
+}
