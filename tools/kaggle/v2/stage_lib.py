@@ -353,12 +353,18 @@ def check_frozen_committed(st: "Stage", folds: Path) -> None:
 
 
 def find_repo() -> Path:
-    """The dmgcd code: ``DMGCD_REPO`` env, else the only ``dmgcd/pyproject.toml`` under /kaggle/input copied to /tmp."""
+    """The dmgcd code: ``DMGCD_REPO`` env, else the only code tree under the inputs copied to /tmp.
+
+    A code tree is a ``pyproject.toml`` with ``src/dmgcd/`` and ``CODE_VERSION.json`` next to it; the folder name is not
+    used because Kaggle may unpack the zipped dataset with or without its ``dmgcd/`` folder.
+    """
     if os.environ.get("DMGCD_REPO"):
         return Path(os.environ["DMGCD_REPO"])
-    hits = sorted(glob.glob(str(input_root() / "**" / "dmgcd" / "pyproject.toml"), recursive=True))
-    if not hits:
-        raise StageBlocked(f"dmgcd code not found under {input_root()} (attach the private dataset dmgcd-code)")
+    hits = sorted(h for h in glob.glob(str(input_root() / "**" / "pyproject.toml"), recursive=True)
+                  if (Path(h).parent / "src" / "dmgcd").is_dir() and (Path(h).parent / "CODE_VERSION.json").is_file())
+    if len(hits) != 1:
+        raise StageBlocked(f"dmgcd code: expected exactly one code tree under {input_root()}, found {hits} "
+                           "(attach the private dataset dmgcd-code once)")
     src = Path(hits[0]).parent
     dst = Path("/tmp/dmgcd")
     shutil.rmtree(dst, ignore_errors=True)

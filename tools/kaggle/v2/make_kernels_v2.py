@@ -44,8 +44,16 @@ SETUP = r'''
 import glob, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 T0 = time.time()
-hits = sorted(glob.glob('/kaggle/input/**/dmgcd/pyproject.toml', recursive=True))
-assert hits, 'dmgcd code not found: attach the private dataset <owner>/dmgcd-code as an input'
+# The dataset is uploaded with --dir-mode zip; Kaggle may unpack dmgcd.zip with or without its dmgcd/ folder, so the code
+# is recognised by content (pyproject.toml next to src/dmgcd/ and CODE_VERSION.json), not by the folder name.
+hits = sorted(h for h in glob.glob('/kaggle/input/**/pyproject.toml', recursive=True)
+              if os.path.isdir(os.path.join(os.path.dirname(h), 'src', 'dmgcd'))
+              and os.path.isfile(os.path.join(os.path.dirname(h), 'CODE_VERSION.json')))
+if not hits:
+    for root, dirs, files in os.walk('/kaggle/input'):
+        if root.count(os.sep) - '/kaggle/input'.count(os.sep) < 4:
+            print('input:', root, sorted(dirs)[:10], sorted(files)[:10])
+assert len(hits) == 1, f'dmgcd code: expected exactly one code tree under /kaggle/input, found {hits}; attach the private dataset <owner>/dmgcd-code'
 REPO = Path('/tmp/dmgcd')
 shutil.rmtree(REPO, ignore_errors=True)
 shutil.copytree(os.path.dirname(hits[0]), REPO)
