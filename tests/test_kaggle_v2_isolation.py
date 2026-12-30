@@ -46,6 +46,7 @@ def test_k01_redacted_manifest_has_no_label_statistics() -> None:
     red = redacted_manifest(man, "f" * 64)
     blob = json.dumps(red)
     assert red["events_n_tiles"] == {"a-flood": 2, "b-fire": 1} and red["manifest_sha256"] == "f" * 64
+    assert red["files_sha256"] == {"x": "0" * 64} and '"bytes": 10' in blob and blob.count('"bytes"') == 1
     assert '"px"' not in blob and '"components"' not in blob and "tiles" not in {k for k in red if k != "n_tiles"}
     src = (ROOT / "tools" / "kaggle" / "v2" / "k01_data.py").read_text(encoding="utf-8")
     assert "class_px_total" not in src and "components_total" not in src  # all-event totals minus fold_stats_TA = fold-B totals

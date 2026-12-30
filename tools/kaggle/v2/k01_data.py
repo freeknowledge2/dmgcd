@@ -97,11 +97,15 @@ def redacted_manifest(man: dict, msha: str) -> dict:
     where K02 needs them for the draw; downloading them locally, or reporting totals over all events, would let anyone
     with the K02 fold lists reconstruct fold-B label statistics before stage B. This is an agreed (procedural) access
     restriction, not a cryptographic protection: whoever controls the Kaggle account can open the full manifest.
+
+    ``files_sha256`` (path -> sha256) lets another platform (Modal) prove that its own extraction is byte-identical to the
+    one K01 validated. Per-file sizes are withheld: the compressed size of a mask tracks how much of it is labelled.
     """
     return {"schema": "dmgcd.dataset_manifest_redacted/1", "manifest_sha256": msha, "n_tiles": man["totals"]["n_tiles"],
             "bytes": man["totals"]["bytes"], "events_n_tiles": {k: man["events"][k]["n_tiles"] for k in sorted(man["events"])},
-            "n_files": len(man["files"]), "withheld": ["tiles[*].px", "tiles[*].components", "events[*].px", "events[*].components",
-                                                      "composition.csv"]}
+            "n_files": len(man["files"]), "files_sha256": {f["path"]: f["sha256"] for f in man["files"]},
+            "withheld": ["tiles[*].px", "tiles[*].components", "events[*].px", "events[*].components", "files[*].bytes",
+                         "composition.csv"]}
 
 
 if __name__ == "__main__":
