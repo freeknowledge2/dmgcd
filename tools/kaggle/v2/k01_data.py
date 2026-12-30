@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_lib import Stage, main_wrapper  # noqa: E402
 
 BUDGET_GB = 15.0
+# R-core is 17.8 GB unpacked (K01 run 6a7b2010..., 2026-12-30: BLOCKED by plan_fits_budget), more than the 15 GB data
+# budget and the ~19.5 GB free in /kaggle/working. On Kaggle the layout folders are therefore stored as ZIP packs with
+# the original member bytes (dmgcd.v2.packed); the manifest and every sha256 are the same as for loose files.
+PACK = os.environ.get("DMGCD_BRIGHT_PACK", "zip")
 
 
 def _sha256(p: Path) -> str:
@@ -61,13 +65,16 @@ def body(st: Stage) -> dict[str, Any]:
     st.check("plan_all_rcore_events", not plan["missing_r_core"], plan["missing_r_core"] or "11/11")
     st.check("plan_complete_triplets", not plan["incomplete_r_core"], plan["incomplete_r_core"][:20] or "all complete")
     gb = plan["bytes_uncompressed_r_core"] / 1e9
-    st.check("plan_fits_budget", gb <= BUDGET_GB, {"uncompressed_gb": round(gb, 3), "budget_gb": BUDGET_GB})
-    st.check("plan_fits_free_space", plan["workspace_needed_gb"] <= plan["free_gb_out"],
-             {"need_gb": plan["workspace_needed_gb"], "free_gb": plan["free_gb_out"]})
+    stored_gb = plan["bytes_compressed_r_core"] * 1.15 / 1e9 if PACK == "zip" else gb
+    need = plan["workspace_needed_gb_packed"] if PACK == "zip" else plan["workspace_needed_gb"]
+    st.facts["pack"] = PACK
+    st.check("plan_fits_budget", stored_gb <= BUDGET_GB, {"pack": PACK, "stored_gb_estimate": round(stored_gb, 3),
+                                                          "uncompressed_gb": round(gb, 3), "budget_gb": BUDGET_GB})
+    st.check("plan_fits_free_space", need <= plan["free_gb_out"], {"pack": PACK, "need_gb": need, "free_gb": plan["free_gb_out"]})
     if st.verdict() != "PASS":
         st.block("plan checks failed: the full extraction was not started (owner decision required)")
     e = st.run("extract", [sys.executable, str(tool), "--extract", *src_args, "--work-dir", str(work), "--budget-gb", str(BUDGET_GB),
-                           "--out", str(data)], timeout_s=6 * 3600)
+                           "--pack", PACK, "--out", str(data)], timeout_s=6 * 3600)
     man_path = data / "DATASET_MANIFEST.json"
     if e is None or not man_path.is_file():
         st.check("manifest_written", False, "extraction did not produce DATASET_MANIFEST.json")
@@ -80,11 +87,17 @@ def body(st: Stage) -> dict[str, Any]:
     st.check("no_problem_tiles", v["n_problem_tiles"] == 0, {"n": v["n_problem_tiles"], "examples": dict(list(v["problems"].items())[:5])})
     st.check("only_rcore_extracted", set(man["events"]) == set(plan["r_core_events_found"]) and not any(
         f["event"] not in man["events"] for f in man["files"]), sorted(man["events"]))
-    bad = [f["path"] for f in man["files"] if _sha256(data / f["path"]) != f["sha256"]]
-    st.check("all_files_rehashed", not bad, {"n_files": len(man["files"]), "mismatch": bad[:10]})
+    from dmgcd.v2.packed import LAYOUT_DIRS, pack_path, sha256 as packed_sha256
+
+    bad = [f["path"] for f in man["files"] if packed_sha256(data, f["path"]) != f["sha256"]]
+    st.check("all_files_rehashed", not bad, {"n_files": len(man["files"]), "mismatch": bad[:10], "pack": PACK})
+    stored = sum(p.stat().st_size for p in data.rglob("*.tif")) + sum(pack_path(data, d).stat().st_size for d in LAYOUT_DIRS
+                                                                     if pack_path(data, d).is_file())
+    st.check("stored_bytes_within_budget", stored / 1e9 <= BUDGET_GB, {"stored_gb": round(stored / 1e9, 3), "budget_gb": BUDGET_GB})
     st.check("no_cross_event_geo_overlap", not v["geo_overlapping_event_pairs"], v["geo_overlapping_event_pairs"], required=False)
     st.check("no_cross_event_near_duplicates", not v["cross_event_near_duplicates"], v["cross_event_near_duplicates"][:20], required=False)
     red = redacted_manifest(man, msha)
+    red["pack"] = PACK
     st.facts["dataset"] = {k: red[k] for k in ("manifest_sha256", "n_tiles", "bytes", "events_n_tiles")}
     (st.out / "DATASET_MANIFEST_REDACTED.json").write_text(json.dumps(red, indent=1), encoding="utf-8")
     return {"manifest_sha256": msha, "data_dir": str(data)}

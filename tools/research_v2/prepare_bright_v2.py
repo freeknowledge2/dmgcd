@@ -29,7 +29,9 @@ import argparse
 import csv
 import io
 import itertools
+import os
 import sys
+import zipfile
 import time
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,8 @@ from dmgcd.licenses import load_registry
 from dmgcd.metrics_v2 import component_counts
 from dmgcd.platform_utils import project_root
 from dmgcd.v2.manifest import write_manifest
+from dmgcd.v2.packed import LAYOUT_DIRS, pack_path
+from dmgcd.v2.packed import read_bytes as read_packed
 
 KINDS = {"pre": ("pre-event", "_pre_disaster.tif"), "post": ("post-event", "_post_disaster.tif"),
          "target": ("target", "_building_damage.tif")}
@@ -104,6 +108,9 @@ def plan(src: BrightSource, name_re: Any, out: Path) -> dict[str, Any]:
            "per_event": events, "n_triplets_r_core": sum(v["n_triplets"] for v in events.values()), "incomplete_r_core": incomplete,
            "bytes_uncompressed_r_core": unc, "bytes_compressed_r_core": sum(v[f"{k}_compressed"] for v in events.values() for k in KINDS),
            "workspace_needed_gb": round(unc * 1.10 / 1e9 + 0.1, 3), "free_gb_out": round(free_gb(out), 2),
+           # --pack zip stores the same member bytes deflated: roughly the archives' compressed size (+15 % margin, our
+           # deflate level may differ from upstream's)
+           "workspace_needed_gb_packed": round(sum(v[f"{k}_compressed"] for v in events.values() for k in KINDS) * 1.15 / 1e9 + 0.1, 3),
            "licences": _licences(), "traffic": src.traffic()}
     atomic_write_json(out / "plan.json", res)
     return res
@@ -190,8 +197,12 @@ def _overlap(a: list[float], b: list[float]) -> bool:
     return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
 
 
-def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any], budget_gb: float) -> dict[str, Any]:
-    """Copy, validate and describe all R-core triplets; returns the summary."""
+def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any], budget_gb: float, pack: str = "none") -> dict[str, Any]:
+    """Copy, validate and describe all R-core triplets; returns the summary.
+
+    ``pack="zip"`` stores each layout folder as ``<folder>.zip`` (deflate, original member bytes, fixed timestamps)
+    instead of loose files; the manifest is identical either way (``dmgcd.v2.packed``).
+    """
     idx = _index(src, name_re)
     tids = sorted(t for t, k in idx.items() if t.rsplit("_", 1)[0] in R_CORE)
     missing = sorted(set(R_CORE) - {t.rsplit("_", 1)[0] for t in tids})
@@ -200,12 +211,16 @@ def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any]
     incomplete = [t for t in tids if set(idx[t]) != set(KINDS)]
     if incomplete:
         raise DataIntegrityError(f"{len(incomplete)} R-core tiles lack pre/post/target, e.g. {incomplete[:5]}", context={"examples": incomplete[:20]})
-    need = sum(src.member_info(k, idx[t][k]).file_size for t in tids for k in KINDS) / 1e9
+    if pack not in ("none", "zip"):
+        raise DataIntegrityError(f"pack={pack!r}; expected 'none' or 'zip'", context={})
+    size = (lambda i: i.compress_size * 1.15) if pack == "zip" else (lambda i: i.file_size)
+    need = sum(size(src.member_info(k, idx[t][k])) for t in tids for k in KINDS) / 1e9
     if need > budget_gb:
-        raise DataIntegrityError(f"R-core needs {need:.2f} GB > budget {budget_gb} GB", context={"need_gb": need})
+        raise DataIntegrityError(f"R-core needs {need:.2f} GB (pack={pack}) > budget {budget_gb} GB", context={"need_gb": need})
     require_free_gb(out, need * 1.05)
-    for sub, _ in KINDS.values():
-        (out / sub).mkdir(parents=True, exist_ok=True)
+    if pack == "none":
+        for sub, _ in KINDS.values():
+            (out / sub).mkdir(parents=True, exist_ok=True)
     recs: list[dict[str, Any]] = []
     problems: dict[str, list[str]] = {}
     thumbs: dict[str, np.ndarray] = {}
@@ -213,10 +228,20 @@ def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any]
     for kind in ("target", "pre", "post"):                      # archive-offset order inside each archive
         sub, suffix = KINDS[kind]
         names = {idx[t][kind]: t for t in tids}
-        for member, data in src.iter_members_offset_order(kind, list(names)):
-            atomic_write_bytes(out / sub / f"{names[member]}{suffix}", data)
+        if pack == "zip":
+            final = pack_path(out, sub)
+            tmp = final.with_suffix(".zip.tmp")
+            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for member, data in src.iter_members_offset_order(kind, list(names)):
+                    zi = zipfile.ZipInfo(f"{names[member]}{suffix}", date_time=(1980, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_DEFLATED
+                    zf.writestr(zi, data, compresslevel=6)
+            os.replace(tmp, final)
+        else:
+            for member, data in src.iter_members_offset_order(kind, list(names)):
+                atomic_write_bytes(out / sub / f"{names[member]}{suffix}", data)
     for i, tid in enumerate(tids):
-        rasters = {k: decode_geotiff((out / KINDS[k][0] / f"{tid}{KINDS[k][1]}").read_bytes(), f"{tid}:{k}") for k in KINDS}
+        rasters = {k: decode_geotiff(read_packed(out, f"{KINDS[k][0]}/{tid}{KINDS[k][1]}"), f"{tid}:{k}") for k in KINDS}
         rec, prob = _validate(tid, rasters)
         thumbs[tid] = _thumb(np.moveaxis(rasters["pre"].array, 0, -1))
         recs.append(rec)
@@ -262,7 +287,9 @@ def extract(src: BrightSource, name_re: Any, out: Path, cfg_meta: dict[str, Any]
     if problems:
         raise DataIntegrityError(f"{len(problems)} tiles failed validation (see DATASET_MANIFEST.json validation.problems)",
                                  context={"examples": dict(list(problems.items())[:5]), "manifest_sha256": msha})
-    return {"manifest": str(mpath), "manifest_sha256": msha, "n_tiles": len(recs), "events": {e: events[e]["n_tiles"] for e in sorted(by_ev)},
+    stored = sum(f.stat().st_size for f in out.rglob("*.tif")) + sum(pack_path(out, d).stat().st_size for d in LAYOUT_DIRS
+                                                                     if pack_path(out, d).is_file())
+    return {"manifest": str(mpath), "manifest_sha256": msha, "pack": pack, "stored_bytes": stored, "n_tiles": len(recs), "events": {e: events[e]["n_tiles"] for e in sorted(by_ev)},
             "geo_overlaps": geo_overlaps, "cross_event_dups": len(cross_event_dups), "seconds": round(time.time() - t0, 1)}
 
 
@@ -275,6 +302,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--local-zip-dir", type=Path, default=None, help="use local archives instead of HTTP Range streaming")
     ap.add_argument("--work-dir", type=Path, default=Path("/tmp/bright_work"), help="where target.zip is downloaded")
     ap.add_argument("--budget-gb", type=float, default=15.0)
+    ap.add_argument("--pack", choices=("none", "zip"), default="none",
+                    help="zip: store each layout folder as <folder>.zip (Kaggle, where R-core unpacked exceeds the disk budget)")
     ap.add_argument("--out", type=Path, required=True)
     return ap.parse_args(argv)
 
@@ -300,7 +329,7 @@ def main(argv: list[str] | None = None) -> CliResult:
                                                                          "free_gb_out", "missing_r_core")},
                              summary=[f"R-core triplets {res['n_triplets_r_core']}, {res['bytes_uncompressed_r_core'] / 1e9:.2f} GB uncompressed, "
                                       f"need {res['workspace_needed_gb']} GB, free {res['free_gb_out']} GB"])
-        res = extract(src, cfg.name_re, a.out, meta, a.budget_gb)
+        res = extract(src, cfg.name_re, a.out, meta, a.budget_gb, a.pack)
         atomic_write_json(a.out / "prepare_report.json", {**res, "traffic": src.traffic()})
     return CliResult(status="OK", details=res, summary=[f"{res['n_tiles']} R-core tiles, manifest sha256 {res['manifest_sha256']}"])
 

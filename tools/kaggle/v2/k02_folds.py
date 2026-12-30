@@ -45,7 +45,9 @@ def body(st: Stage) -> dict[str, Any]:
     st.check("manifest_sha_matches_k01", msha == prev["K01"].get("manifest_sha256"), {"found": msha, "k01": prev["K01"].get("manifest_sha256")})
     man = json.loads((data / "DATASET_MANIFEST.json").read_text(encoding="utf-8"))
     sample = random.Random(0).sample(man["files"], min(200, len(man["files"])))
-    bad = [f["path"] for f in sample if sha256_file(data / f["path"]) != f["sha256"]]
+    from dmgcd.v2.packed import sha256 as packed_sha256
+
+    bad = [f["path"] for f in sample if packed_sha256(data, f["path"]) != f["sha256"]]  # loose file or K01 ZIP pack
     st.check("sample_files_rehashed", not bad, {"n": len(sample), "mismatch": bad[:10]})
     if st.verdict() != "PASS":
         st.block("integrity checks failed before the draw; no draw made")

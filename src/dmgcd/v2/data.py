@@ -55,11 +55,17 @@ def event_of(tile_id: str) -> str:
 
 
 def _read(path: Path) -> np.ndarray:
+    """Decode one BRIGHT GeoTIFF: the loose file, or the same bytes from its folder's ZIP pack (``dmgcd.v2.packed``)."""
+    import io
+
     import tifffile
 
-    if not path.is_file():
-        raise DataIntegrityError(f"missing BRIGHT file {path}", context={"path": str(path)})
-    return np.asarray(tifffile.imread(str(path)))
+    if path.is_file():
+        return np.asarray(tifffile.imread(str(path)))
+    from dmgcd.v2.packed import read_bytes
+
+    data = read_bytes(path.parent.parent, f"{path.parent.name}/{path.name}")  # raises DataIntegrityError when missing
+    return np.asarray(tifffile.imread(io.BytesIO(data)))
 
 
 def random_crop_box(label: np.ndarray, crop: int, rng: np.random.Generator, *, max_ratio: float = 0.75,

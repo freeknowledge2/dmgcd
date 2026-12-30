@@ -37,7 +37,9 @@ def main(argv: list[str] | None = None) -> CliResult:
     """Time ``n`` augmented samples per worker count."""
     a = _parse(list(sys.argv[1:] if argv is None else argv))
     ids = read_id_list(a.split_list)
-    ids = [i for i in ids if (a.data_root / "target" / f"{i}_building_damage.tif").is_file()]
+    from dmgcd.v2.packed import exists
+
+    ids = [i for i in ids if exists(a.data_root, f"target/{i}_building_damage.tif")]  # loose or ZIP-packed layout
     ds = BrightRawDataset(a.data_root, (ids * (a.n // max(len(ids), 1) + 1))[: a.n], train=True, crop=a.crop, seed=0)
     rows = []
     for w in a.workers:

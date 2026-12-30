@@ -31,16 +31,15 @@ def file_entries(root: Path) -> list[dict[str, Any]]:
     """``[{path, kind, tile_id, event, bytes, sha256}]`` for every ``*.tif`` under the three layout folders, sorted by path."""
     from dmgcd.v2.data import event_of
 
+    from dmgcd.v2.packed import list_files, sha256 as packed_sha256
+
     out: list[dict[str, Any]] = []
     for sub, kind in sorted(_KIND_DIRS.items()):
-        d = Path(root) / sub
-        if not d.is_dir():
-            continue
         suffix = {"pre": "_pre_disaster.tif", "post": "_post_disaster.tif", "mask": "_building_damage.tif"}[kind]
-        for f in sorted(d.glob("*.tif")):
-            tid = f.name[: -len(suffix)] if f.name.endswith(suffix) else f.stem
-            out.append({"path": f"{sub}/{f.name}", "kind": kind, "tile_id": tid, "event": event_of(tid),
-                        "bytes": f.stat().st_size, "sha256": sha256_file(f)})
+        for name, size in list_files(Path(root), sub):  # loose files or ZIP pack members: same entries either way
+            tid = name[: -len(suffix)] if name.endswith(suffix) else Path(name).stem
+            out.append({"path": f"{sub}/{name}", "kind": kind, "tile_id": tid, "event": event_of(tid),
+                        "bytes": size, "sha256": packed_sha256(Path(root), f"{sub}/{name}")})
     return sorted(out, key=lambda e: e["path"])
 
 

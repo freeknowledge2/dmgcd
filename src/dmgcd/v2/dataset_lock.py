@@ -22,6 +22,7 @@ import numpy as np
 
 from dmgcd.errors import DataIntegrityError, DataLeakError
 from dmgcd.io_utils import sha256_file
+from dmgcd.v2.packed import sha256 as packed_sha256
 
 __all__ = ["MANIFEST_NAME", "load_lock", "verify_run_inputs"]
 
@@ -82,7 +83,7 @@ def verify_run_inputs(lock_path: Path, *, data_root: Path, train_list: Path, val
         idx = np.random.default_rng(0).choice(len(files), size=min(verify_files, len(files)), replace=False)
         for i in sorted(int(j) for j in idx):
             f = files[i]
-            got = sha256_file(Path(data_root) / f["path"])
+            got = packed_sha256(Path(data_root), f["path"])  # loose file or ZIP pack member, same bytes
             if got != f["sha256"]:
                 raise DataIntegrityError(f"{f['path']}: sha256 {got[:12]}... != manifest {f['sha256'][:12]}...", context={"path": f["path"]})
         rec["files_verified"] = len(idx)
