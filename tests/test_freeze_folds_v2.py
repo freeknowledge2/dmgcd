@@ -18,7 +18,8 @@ from test_prepare_bright_v2 import _events, _run as _prepare
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _repo_copy(tmp: Path, *, approve: bool, **rule_over: object) -> Path:
+def _repo_copy(tmp: Path, *, approve: bool, doc_over: dict | None = None, keep_exclusions: bool = False,
+               **rule_over: object) -> Path:
     """Minimal repo tree (prereg, fold code, amendments) so the approval and sha checks run on a test rule."""
     root = tmp / "repo"
     (root / "configs" / "v2").mkdir(parents=True)
@@ -31,6 +32,13 @@ def _repo_copy(tmp: Path, *, approve: bool, **rule_over: object) -> Path:
     doc["approval"] = {"approved_by": None, "approved_at": None, "core_sha256": None, "amendments_sha256": None}
     doc.pop("approval_history", None)
     doc["rule"].update(rule_over)
+    if not keep_exclusions:  # the small synthetic grids contain near-duplicates; most tests check other gates
+        doc.pop("pre_draw_exclusions", None)
+    for k, v in (doc_over or {}).items():
+        if v is None:
+            doc.pop(k, None)
+        else:
+            doc[k] = v
     p = root / "configs" / "v2" / "fold_assignment_prereg.json"
     p.write_text(json.dumps(doc, indent=1), encoding="utf-8")
     if approve:
@@ -132,7 +140,7 @@ def test_cross_fold_near_duplicate_fails_without_redraw(tmp_path: Path) -> None:
     assert len(identical) == 55 and all(d[2] == 0.0 for d in identical)  # C(11, 2) confirmed pairs
     rep = tmp_path / "k01.json"
     rep.write_text(json.dumps({"verdict": "PASS", "manifest_sha256": sha256_file(data / "DATASET_MANIFEST.json")}))
-    p = _repo_copy(tmp_path, approve=True, min_components=1)
+    p = _repo_copy(tmp_path, approve=True, doc_over={"pre_draw_exclusions": None}, min_components=1)
     r = _freeze(p, data, rep, tmp_path / "out")
     assert r.returncode == 3, r.stderr[-2000:]
     rec = json.loads((tmp_path / "out" / "folds_v2_frozen.json").read_text())
@@ -162,3 +170,43 @@ def test_committed_frozen_draw_blocks_new_draw(tmp_path: Path, k01: tuple[Path, 
     r = _freeze(p, *k01, tmp_path / "fresh")
     assert r.returncode == 3 and not (tmp_path / "fresh" / "dataset_lock.json").exists(), r.stderr[-2000:]
     assert "never replaced" in json.loads((tmp_path / "fresh" / "report.json").read_text())["message"]
+
+
+def test_pre_draw_exclusion_of_near_duplicates_lets_the_draw_pass(tmp_path: Path) -> None:
+    """Owner decision 2026-12-30 (K01 found 5 confirmed cross-event pairs): both tiles of every confirmed pair leave
+    R-core before the draw; the composition is recomputed from the remaining tiles and the post-draw check passes."""
+    import numpy as np
+
+    same = np.random.default_rng(0).integers(0, 256, (3, 64, 64), dtype=np.uint8)
+
+    def mutate(kind: str, raw_id: str, item: dict) -> None:  # noqa: ANN001 - synth hook
+        if kind == "pre" and raw_id.endswith("_00000001"):
+            item["arr"] = same
+
+    from bright_synth import EventSpec
+    from test_prepare_bright_v2 import HAZ
+
+    events = {e: EventSpec(HAZ[e], 3, 2, origin=(400000.0 + 20000.0 * i, 5000000.0)) for i, e in enumerate(sorted(HAZ))}
+    sb = make_synth_bright(tmp_path / "src", events, seed=5, mutate=mutate)
+    data = tmp_path / "bright_v2"
+    assert _prepare(sb.config_path, data, "--extract", zip_dir=sb.zip_dir).returncode == 0
+    man = json.loads((data / "DATASET_MANIFEST.json").read_text())
+    n_ex = len({t for d in man["validation"]["cross_event_near_duplicates"] for t in d[:2]})
+    rep = tmp_path / "k01.json"
+    rep.write_text(json.dumps({"verdict": "PASS", "manifest_sha256": sha256_file(data / "DATASET_MANIFEST.json")}))
+    p = _repo_copy(tmp_path, approve=True, keep_exclusions=True, min_components=1)  # as in the repository prereg
+    assert json.loads(p.read_text())["pre_draw_exclusions"]["source"] == "validation.cross_event_near_duplicates"
+    r = _freeze(p, data, rep, tmp_path / "out")
+    assert r.returncode == 0, r.stderr[-2000:]
+    rec = json.loads((tmp_path / "out" / "folds_v2_frozen.json").read_text())
+    ex = rec["pre_draw_exclusions"]
+    assert rec["status"] == "FROZEN" and ex["n_tiles"] == n_ex >= 11
+    assert {f"{e}_00000001" for e in HAZ} <= set(ex["tile_ids"])
+    assert rec["post_draw_checks"]["cross_fold_near_duplicates"] == []
+    listed = [t for f in ("T", "A", "B") for t in (tmp_path / "out" / f"fold_{f}.txt").read_text().split()]
+    assert len(listed) == len(man["tiles"]) - n_ex and not set(listed) & set(ex["tile_ids"])
+    eff = (tmp_path / "out" / "composition_effective.csv").read_text()
+    assert ex["composition_effective_sha256"] == sha256_file(tmp_path / "out" / "composition_effective.csv") and f"minus {n_ex}" in eff
+    bad = _repo_copy(tmp_path / "bad", approve=True, doc_over={"pre_draw_exclusions": {"source": "labels", "tiles": "both_of_each_pair"}},
+                     keep_exclusions=True, min_components=1)
+    assert _freeze(bad, data, rep, tmp_path / "out_bad").returncode == 6  # unsupported source: ConfigMismatchError

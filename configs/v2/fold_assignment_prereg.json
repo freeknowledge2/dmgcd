@@ -35,6 +35,12 @@
   "A and B each contain >= 2 hazard types"
  ],
  "grouping_unit": "event (whole disaster event; all tiles of an event go to one fold). No spatial buffer is needed between folds because folds never share an event; cross-event geographic overlap of footprints and cross-event near-duplicate pre images are checked after the draw and make the freeze FAIL (no re-draw).",
+ "pre_draw_exclusions": {
+  "source": "validation.cross_event_near_duplicates",
+  "tiles": "both_of_each_pair",
+  "decision": "owner 2026-12-30, after K01 (run 4beca2b2) found 5 confirmed cross-event pairs (1 bata-morocco, 4 congo-morocco)",
+  "text": "Before the draw, both tiles of every pair listed in validation.cross_event_near_duplicates of the K01 manifest (confirmed cross-event near-duplicate pre images: equal 64-bit aHash and 32x32 thumbnail mean absolute difference <= 4, thumbnails with std >= 8) are removed from R-core for every fold (T, A and B). The freeze tool recomputes the composition (tiles and GT components per event) from the remaining tiles of the manifest and records the excluded tile ids, their number and the sha256 of the recomputed composition in the frozen record. The exclusion uses only pre images, never labels, metrics or model outputs, and is fixed by the K01 manifest before the draw. The post-draw check cross_fold_near_duplicates applies to the remaining tiles and remains a STOP."
+ },
  "dataset_version": "DATASET_MANIFEST.json produced by K01 (tools/research_v2/prepare_bright_v2.py --extract) from HF Kullervo/BRIGHT @ 46f202d9520cb0844a6ca4679d016d0d27a6d58c, R-core only; its sha256 is recorded in the frozen folds record. Composition (input of the draw) uses only masks: tiles per event, GT components of damaged and destroyed, hazard.",
  "inputs_allowed": "composition.csv from the K01 manifest only. No model predictions, no metrics of any run, no history of DMGCD 1.x results.",
  "redraw_rules": [
@@ -46,7 +52,8 @@
  ],
  "known_limitations": [
   "all 11 R-core events were used in DMGCD 1.x development (train / val / ood_test) and in the published BRIGHT benchmark; fold B is therefore not independent of the 1.0 history (internal evidence only)",
-  "libya-flood is the only flood event and always stays in T"
+  "libya-flood is the only flood event and always stays in T",
+  "10 tiles (both tiles of the 5 confirmed cross-event near-duplicate pre-image pairs found by K01: 1 bata-morocco, 4 congo-morocco) are excluded from every fold before the draw (pre_draw_exclusions)"
  ],
  "amendments_document": "docs/research_v2/PROTOCOL_AMENDMENTS_A1_A3.md",
  "approval": {

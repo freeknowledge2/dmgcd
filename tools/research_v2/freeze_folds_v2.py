@@ -26,13 +26,15 @@ B; only its sha256 and pass/fail flags enter the report, so fold-B label statist
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import itertools
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
-from dmgcd.errors import CliResult, DataIntegrityError, cli_entry
+from dmgcd.errors import CliResult, ConfigMismatchError, DataIntegrityError, cli_entry
 from dmgcd.folds_v2 import R_CORE, assign_folds, read_composition
 from dmgcd.io_utils import atomic_write_json, atomic_write_text, sha256_file
 from dmgcd.platform_utils import project_root
@@ -57,6 +59,42 @@ def _fold_stats(tiles: list[dict[str, Any]]) -> dict[str, Any]:
             "destroyed_share_of_building_px": px["3"] / bld if bld else None}
 
 
+EXCLUSION_SOURCE = "validation.cross_event_near_duplicates"
+
+
+def _pre_draw_exclusions(prereg: dict[str, Any], man: dict[str, Any]) -> tuple[set[str], dict[str, Any] | None]:
+    """Tiles removed before the draw by the pre-registered ``pre_draw_exclusions`` rule (absent: none).
+
+    The only supported source is the K01 manifest's confirmed cross-event near-duplicate pre images (both tiles of
+    every pair); it depends on pre images only, never on labels, metrics or model outputs.
+    """
+    cfg = prereg.get("pre_draw_exclusions")
+    if not cfg:
+        return set(), None
+    if not isinstance(cfg, dict) or cfg.get("source") != EXCLUSION_SOURCE or cfg.get("tiles") != "both_of_each_pair":
+        raise ConfigMismatchError(f"pre_draw_exclusions {cfg!r}: expected source {EXCLUSION_SOURCE!r} and tiles 'both_of_each_pair'",
+                                  context={})
+    pairs = man["validation"]["cross_event_near_duplicates"]
+    excluded = {p[0] for p in pairs} | {p[1] for p in pairs}
+    known = {t["tile_id"] for t in man["tiles"]}
+    if not excluded <= known:
+        raise DataIntegrityError(f"near-duplicate tiles {sorted(excluded - known)[:5]} are not in the manifest", context={})
+    return excluded, {"source": EXCLUSION_SOURCE, "pairs": pairs, "tile_ids": sorted(excluded), "n_tiles": len(excluded)}
+
+
+def _effective_composition(events: list[Any], tiles: list[dict[str, Any]], path: Path, msha: str, n_excluded: int) -> Path:
+    """composition.csv recomputed from the manifest tiles left after the pre-draw exclusions (same columns)."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["event", "hazard", "n_tiles", "n_comp_damaged", "n_comp_destroyed", "source"])
+    for e in events:
+        ts = [t for t in tiles if t["event"] == e.event]
+        w.writerow([e.event, e.hazard, len(ts), sum(int(t["components"]["2"]) for t in ts), sum(int(t["components"]["3"]) for t in ts),
+                    f"DATASET_MANIFEST.json sha256 {msha} minus {n_excluded} pre-draw excluded tiles"])
+    atomic_write_text(path, buf.getvalue())
+    return path
+
+
 COMMITTED_FROZEN = Path("configs") / "v2" / "frozen" / "folds_v2_frozen.json"  # committed after the first K02 PASS (runbook)
 
 
@@ -77,10 +115,17 @@ def freeze(data_root: Path, k01_report: Path, out: Path, prereg_path: Path, poli
     if any(msha not in e.source for e in events):
         raise DataIntegrityError("composition.csv was not written from this manifest (source column lacks its sha256)", context={})
     man = json.loads(manifest.read_text(encoding="utf-8"))
+    excluded, exclusion_rec = _pre_draw_exclusions(prereg, man)
+    if excluded:
+        out.mkdir(parents=True, exist_ok=True)
+        man["tiles"] = [t for t in man["tiles"] if t["tile_id"] not in excluded]
+        comp_path = _effective_composition(events, man["tiles"], out / "composition_effective.csv", msha, len(excluded))
+        events = read_composition(comp_path)
+        exclusion_rec["composition_effective_sha256"] = sha256_file(comp_path)
     rec = assign_folds(events, rule, composition_sha256=sha256_file(comp_path))
     folds = {f: set(rec[f]) for f in FOLDS}
     record = {**rec, "status": "FROZEN", "dataset_manifest_sha256": msha, "prereg_sha256": sha256_file(prereg_path),
-              "prereg_approval": approval}
+              "prereg_approval": approval, "pre_draw_exclusions": exclusion_rec}
     frozen_path = out / "folds_v2_frozen.json"
     committed = prereg_path.resolve().parents[2] / COMMITTED_FROZEN
     for existing in (frozen_path, committed):  # the committed copy also stops re-draws in fresh (empty) Kaggle sessions
@@ -97,7 +142,7 @@ def freeze(data_root: Path, k01_report: Path, out: Path, prereg_path: Path, poli
                  if fold_of[a] != fold_of[b] and _overlap(man["events"][a]["footprint_4326"], man["events"][b]["footprint_4326"])]
     checks["cross_fold_geo_overlaps"] = cross_geo
     ev_of = {t["tile_id"]: t["event"] for t in man["tiles"]}
-    near = man["validation"]["cross_event_near_duplicates"]
+    near = [p for p in man["validation"]["cross_event_near_duplicates"] if p[0] not in excluded and p[1] not in excluded]
     checks["cross_fold_near_duplicates"] = [p for p in near if fold_of[ev_of[p[0]]] != fold_of[ev_of[p[1]]]]
     checks["cross_fold_ahash_collisions_unconfirmed"] = sum(  # informative: equal 64-bit hash, thumbnails differ
         len({fold_of[e] for e in evs}) > 1 for _, evs in man["validation"]["cross_event_ahash_collisions"])
