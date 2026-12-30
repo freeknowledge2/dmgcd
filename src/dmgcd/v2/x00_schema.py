@@ -100,7 +100,7 @@ def validate_summary(summary: Mapping[str, Any]) -> None:
                                      context={"model": m, "missing": missing})
 
 
-def _costs(summary: Mapping[str, Any]) -> dict[str, dict[str, float]]:
+def _costs(summary: Mapping[str, Any], startup_s: float = CONTAINER_STARTUP_S) -> dict[str, dict[str, float]]:
     n_a = int(summary["fold_tiles"]["A"])
     out = {}
     for m in MODELS:
@@ -110,7 +110,7 @@ def _costs(summary: Mapping[str, Any]) -> dict[str, dict[str, float]]:
                   "samples_per_s_plan": THROUGHPUT_MARGIN * min(sm["samples_per_s_global_steady"]),
                   "eval_full_fold_A_s": OVERHEAD_MARGIN * per_tile * n_a, "eval_s_per_tile_measured": per_tile,
                   "ckpt_s": OVERHEAD_MARGIN * max(sm["checkpoint_save_s"]),
-                  "startup_s": CONTAINER_STARTUP_S + OVERHEAD_MARGIN * max(sm["session_starts_wall_s"])}
+                  "startup_s": startup_s + OVERHEAD_MARGIN * max(sm["session_starts_wall_s"])}
     return out
 
 
@@ -119,8 +119,12 @@ def _wall_s(c: Mapping[str, float], steps: int, n_evals: int, wall_limit_s: floa
     return c["startup_s"] + steps * GLOBAL_BATCH / c["samples_per_s_plan"] + n_evals * c["eval_full_fold_A_s"] + n_ckpt * c["ckpt_s"]
 
 
-def equal_compute_plan(summary: Mapping[str, Any], quota_per_run_h: float, billing: float) -> dict[str, Any]:
+def equal_compute_plan(summary: Mapping[str, Any], quota_per_run_h: float, billing: float,
+                       startup_s: float = CONTAINER_STARTUP_S) -> dict[str, Any]:
     """Equal training time G for every model within ``quota_per_run_h`` at ``billing`` (see module docstring).
+
+    ``startup_s`` is the container start outside the script: ``CONTAINER_STARTUP_S`` on Kaggle; on Modal (A5) the value
+    measured by X00 (client-side wall time of the call minus the in-container elapsed time).
 
     Raises:
         DataIntegrityError: the summary fails :func:`validate_summary`.
@@ -130,7 +134,9 @@ def equal_compute_plan(summary: Mapping[str, Any], quota_per_run_h: float, billi
     if quota_per_run_h <= 0 or billing < 1.0:
         raise ConfigMismatchError(f"quota_per_run_h {quota_per_run_h} must be > 0 and billing {billing} >= 1", context={})
     wall = quota_per_run_h / billing * 3600.0
-    costs = _costs(summary)
+    if startup_s < 0:
+        raise ConfigMismatchError(f"startup_s {startup_s} must be >= 0", context={})
+    costs = _costs(summary, startup_s)
     n_evals = next((k for k in EVAL_COUNTS if all(k * c["eval_full_fold_A_s"] <= MAX_EVAL_FRACTION * wall for c in costs.values())), 1)
     # training seconds left per arm once start-up, evaluations and checkpoints are paid; G is the smallest of them
     g = min(wall - _wall_s(c, 0, n_evals, wall) for c in costs.values())
@@ -149,6 +155,6 @@ def equal_compute_plan(summary: Mapping[str, Any], quota_per_run_h: float, billi
                      "grad_checkpoint": bool(summary["per_model"][m].get("grad_checkpoint"))}
     return {"schema": SCHEMA, "quota_per_run_h": quota_per_run_h, "billing_mult": billing, "wall_h_per_run": round(wall / 3600, 4),
             "train_h_equal_G": round(g / 3600, 4), "n_evals_incl_final": n_evals, "global_batch": GLOBAL_BATCH,
-            "margins": {"container_startup_s": CONTAINER_STARTUP_S, "overhead": OVERHEAD_MARGIN, "throughput": THROUGHPUT_MARGIN,
+            "margins": {"container_startup_s": startup_s, "overhead": OVERHEAD_MARGIN, "throughput": THROUGHPUT_MARGIN,
                         "max_eval_fraction": MAX_EVAL_FRACTION},
             "models": models}

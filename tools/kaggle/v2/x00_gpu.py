@@ -49,15 +49,22 @@ from stage_lib import Stage, check_frozen_committed, find_input_dir, main_wrappe
 MODELS = {"bright_unet": "X01_b_reduced.yaml", "dual_r34_unet": "X02_m1.yaml", "damageformer": "X03_m2.yaml"}
 BENCH_NAME = {"bright_unet": "v2_bright_unet", "dual_r34_unet": "dual_r34_unet", "damageformer": "damageformer"}
 DRY = os.environ.get("DMGCD_X00_DRYRUN_CPU") == "1"
+# Hardware profile (amendment A5): Kaggle 2x T4 under DDP, or one Modal A100-40GB holding the global batch 16 alone.
+PROFILES = {"kaggle_t4x2": {"world": 2, "per_rank": 8, "billing": "2.0"},
+            "modal_a100_40gb": {"world": 1, "per_rank": 16, "billing": "1.0"}}
+PROFILE = os.environ.get("DMGCD_X00_PROFILE", "kaggle_t4x2")
+if PROFILE not in PROFILES:
+    raise SystemExit(f"DMGCD_X00_PROFILE={PROFILE!r}; expected one of {sorted(PROFILES)}")
+WORLD = PROFILES[PROFILE]["world"]
 QUOTA_H = float(os.environ.get("DMGCD_X00_QUOTA_H", "2.0"))
-BILLING = float(os.environ.get("DMGCD_X00_BILLING_MULT", "2.0"))
+BILLING = float(os.environ.get("DMGCD_X00_BILLING_MULT", PROFILES[PROFILE]["billing"]))
 # The wall limit embedded in the notebook by make_kernels_v2.py (= the -t of the push, from kaggle_v2.ps1) wins over
 # the quota / billing default, so the internal deadline always matches the server-side hard stop.
 WALL_S = float(os.environ.get("DMGCD_X00_WALL_S") or QUOTA_H * 3600.0 / BILLING)
 STARTUP_RESERVE_S = float(os.environ.get("DMGCD_X00_STARTUP_RESERVE_S", "300"))   # container start + setup cell
 REPORT_RESERVE_S = 240.0
 CROP = 64 if DRY else 640
-PER_RANK = 2 if DRY else 8
+PER_RANK = 2 if DRY else PROFILES[PROFILE]["per_rank"]
 SMOKE_STEPS = 4 if DRY else 40
 WARMUP, ITERS = (1, 2) if DRY else (5, 15)
 SMOKE_VAL_TILES = 4 if DRY else 64  # validation time is measured on a fixed fold-A subset and reported per tile
@@ -155,10 +162,16 @@ class X00:
             r = subprocess.run([smi, "--query-gpu=name,memory.total,driver_version,pcie.link.gen.current", "--format=csv"],
                                capture_output=True, text=True, check=False)
             st.facts["nvidia_smi"] = r.stdout.strip()
-        st.check("gpu_t4x2_present", n == 2 and all("T4" in x for x in names) and all(c == (7, 5) for c in caps),
-                 {"names": names, "capability": caps})
+        st.facts["gpu"]["profile"] = PROFILE
+        if PROFILE == "kaggle_t4x2":
+            st.check("gpu_t4x2_present", n == 2 and all("T4" in x for x in names) and all(c == (7, 5) for c in caps),
+                     {"names": names, "capability": caps})
+        else:
+            mem_gib = [round(torch.cuda.get_device_properties(i).total_memory / 2**30, 1) for i in range(n)]
+            st.check("gpu_a100_40gb_present", n == 1 and "A100" in names[0] and caps[0] == (8, 0) and mem_gib[0] < 45,
+                     {"names": names, "capability": caps, "memory_gib": mem_gib})
         if not DRY and n == 0:
-            st.block("no GPU attached: set Accelerator GPU T4 x2")
+            st.block("no GPU attached: " + ("set Accelerator GPU T4 x2" if PROFILE == "kaggle_t4x2" else "the Modal function needs gpu=A100-40GB"))
         if n:
             sys.path.insert(0, str(st.repo / "src"))
             from dmgcd.precision import load_precision_lock
@@ -195,6 +208,8 @@ class X00:
         tag += "_gc" if gc else ""
         one = json.loads((out / f"microbench_{BENCH_NAME[model]}_{CROP}_bs{PER_RANK}{tag}.json").read_text(encoding="utf-8"))
         self.results[model].update(micro_batch=micro, grad_checkpoint=gc, bench_1gpu=one)
+        if WORLD == 1:
+            return  # single-GPU profile: the one-GPU run is the training configuration, no DDP (A5 point 4)
         if not self.can(f"bench_ddp_{model}", EST["bench_ddp"]):
             return
         p = st.run(f"bench_ddp_{model}", self.torchrun(2, args), timeout_s=min(450, self.remaining()))
@@ -232,7 +247,7 @@ class X00:
                    val_list=str(folds / "fold_A.txt"), dataset_lock=str(folds / "dataset_lock.json"),
                    access_policy=str(folds / "access_policy_frozen.json"), max_steps=SMOKE_STEPS, eval_every_steps=SMOKE_STEPS,
                    ckpt_every_min=1.0, log_every_steps=max(1, SMOKE_STEPS // 8), micro_batch=r["micro_batch"],
-                   grad_checkpoint=r["grad_checkpoint"], crop=CROP, global_batch=2 * PER_RANK, verify_files=64,
+                   grad_checkpoint=r["grad_checkpoint"], crop=CROP, global_batch=WORLD * PER_RANK, verify_files=64,
                    val_max_tiles=SMOKE_VAL_TILES, dataset_lock_sha256=sha256_file(folds / "dataset_lock.json"),
                    access_policy_sha256=sha256_file(folds / "access_policy_frozen.json"))
         w = weights.get(model)
@@ -245,10 +260,10 @@ class X00:
         base = ["-m", "dmgcd.v2.train", "--config", str(path), "--run-dir", str(run_dir), "--device", self.device, "--num-workers",
                 "2" if DRY else "3", "--access-log", str(st.out / "smoke" / "access_log.jsonl")]
         self.sampler.phase = f"smoke_{model}"
-        st.run(f"smoke_{model}_interrupt", self.torchrun(2, [*base, "--debug-signal-at-step", str(SMOKE_STEPS // 2)]),
+        st.run(f"smoke_{model}_interrupt", self.torchrun(WORLD, [*base, "--debug-signal-at-step", str(SMOKE_STEPS // 2)]),
                timeout_s=min(600, self.remaining()))
         if self.remaining() > 60:
-            st.run(f"smoke_{model}_resume", self.torchrun(2, [*base, "--resume", "auto"]), timeout_s=min(600, self.remaining()))
+            st.run(f"smoke_{model}_resume", self.torchrun(WORLD, [*base, "--resume", "auto"]), timeout_s=min(600, self.remaining()))
         self.sampler.phase = "idle"
         summ = run_dir / "train_summary.json"
         bl = [json.loads(x) for x in (run_dir / "budget_log.jsonl").read_text(encoding="utf-8").splitlines()] if (run_dir / "budget_log.jsonl").is_file() else []
@@ -274,6 +289,9 @@ class X00:
 
     def eval_parity(self, data: Path, folds: Path) -> None:
         st = self.st
+        if WORLD == 1:
+            st.skip("eval_ddp_equals_single", "single-GPU profile: campaign evaluations do not use DDP (A5)", required=False)
+            return
         ck = st.out / "smoke" / "run_dual_r34_unet" / "last.pt"
         if not ck.is_file():
             st.skip("eval_ddp_equals_single", "M1 smoke checkpoint missing", required=True)
@@ -300,12 +318,27 @@ class X00:
 
 
 CAMPAIGN_QUOTA_H = 3.5  # owner's variant R: every campaign-I run (X01-X05 arms) gets 3.5 quota hours
+# Modal (A5): preliminary projection of one arm at DMGCD_MODAL_RUN_USD (default 3 USD) on A100-40GB with 8 cores and
+# 32 GiB; container start ESTIMATED until measured (client wall minus in-container elapsed of the X00 call).
+MODAL_RUN_USD = float(os.environ.get("DMGCD_MODAL_RUN_USD", "3.0"))
+MODAL_STARTUP_S = float(os.environ.get("DMGCD_MODAL_STARTUP_S", "180"))
 
 
 def campaign_projection(summary: dict[str, Any]) -> dict[str, Any]:
     """Preliminary plan at billing x2 (until measured) and x1 with the SAME computation the planner uses
     (dmgcd.v2.x00_schema.equal_compute_plan); not frozen: plan_steps_v2.py freezes after the owner approves X00."""
-    out: dict[str, Any] = {"note": "quota h != session wall h != active training h != GPU h (= 2 x wall h on 2x T4)"}
+    if PROFILE == "modal_a100_40gb":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "modal"))
+        from modal_ledger import hourly_rate_usd
+
+        rate = hourly_rate_usd("A100-40GB", 8.0, 32.0)
+        out: dict[str, Any] = {"note": f"{MODAL_RUN_USD} USD per arm at {rate:.3f} USD/h; billing x1 (per second)", "rate_usd_per_h": rate}
+        try:
+            out["modal_usd_per_arm"] = equal_compute_plan(summary, MODAL_RUN_USD / rate, 1.0, startup_s=MODAL_STARTUP_S)
+        except (DataIntegrityError, ConfigMismatchError) as exc:
+            out["modal_usd_per_arm"] = {"error": f"{type(exc).__name__}: {exc}"}
+        return out
+    out = {"note": "quota h != session wall h != active training h != GPU h (= 2 x wall h on 2x T4)"}
     for b in (2.0, 1.0):
         try:
             out[f"billing_x{b:g}"] = equal_compute_plan(summary, CAMPAIGN_QUOTA_H, b)

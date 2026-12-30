@@ -1,8 +1,8 @@
-# Poprawki protokołu DMGCD 2.0: A1–A4 oraz kryteria selekcji kampanii I (P02-1, P02-9)
+# Poprawki protokołu DMGCD 2.0: A1–A5 oraz kryteria selekcji kampanii I (P02-1, P02-9)
 
 Status: **PENDING_OWNER_APPROVAL**. Dokument dotyczy `RESEARCH_PROTOCOL_2.0_DRAFT.md` (Phase 01) i `EXPLORATORY_CONFIRMATORY_PROTOCOL.md` (Phase 01B). Zatwierdzenie i zamrożenie wykonuje właściciel poleceniem `python tools/research_v2/approve_prereg.py --approver "<imię>"`. Polecenie zapisuje sha256 tego pliku i reguły foldów w `configs/v2/fold_assignment_prereg.json`. Bez tego zatwierdzenia losowanie foldów (K02) jest technicznie zablokowane. Każda późniejsza zmiana tego pliku blokuje je ponownie (sprawdza to `dmgcd.v2.prereg.check_approved` i test `tests/test_freeze_folds_v2.py`).
 
-**Uwaga dotycząca H1.** A1, A2 i A4 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A4 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
+**Uwaga dotycząca H1.** A1, A2 i A4 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A5 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
 
 ## A1. Kryterium STOP K4
 
@@ -157,3 +157,15 @@ oraz §5:
 8. **X05** (wydłużenie baseline'u i kandydata o ten sam budżet) jest opisowe: sprawdza, czy ranking utrzymuje się przy 2× obliczeniach. Nie zmienia decyzji z punktu 5.
 
 Fałszywe przejście przez screening (ESTIMATED, Phase 01B): 0,2–0,35. Błąd I rodzaju kontroluje etap B, nie kampania I. Dokładna symulacja Monte Carlo reguły R1–R4 jest zaplanowana przed rejestracją etapu B.
+
+## A5. Sprzęt kampanii I: Modal 1×A100 40 GB i limit kosztu 30 USD (decyzja właściciela z 2026-12-30)
+
+A5 ma pierwszeństwo przed A1 i A3 tam, gdzie tekst odwołuje się do Kaggle 2×T4 lub kwoty Kaggle. Kryteria H1, P02-9, R1–R4, reguła foldów i A4 bez zmian.
+
+1. **Podział platform.** K00–K03 (CPU, bez GPU) na Kaggle. X00 i wszystkie treningi X01–X05 na Modal, na **jednym** typie karty `A100-40GB` (dokładnie ten ciąg; `A100` Modal może zamienić na 80 GB). Wszystkie porównywane ramiona działają na tej samej karcie, z tym samym obrazem, kodem i pomiarem X00. Zmiana karty lub platformy w trakcie kampanii I jest niedozwolona; rozłożenie kampanii na kolejne miesiące rozliczeniowe jest dozwolone.
+2. **Budżet w USD zamiast kwoty.** Limit kampanii I (X00–X05 łącznie z nieudanymi próbami, GPU + CPU + RAM) to 30 USD, z roboczą granicą 25 USD w księdze `modal_spend.json` (fail-closed: przed startem rezerwacja `timeout × pełna stawka × 1,10`, start odrzucany, gdy wydane + rezerwacje > 25 USD; koszt runu = większa z wartości: czas wywołania po stronie klienta × stawka, rozliczenie z panelu Modal).
+3. **A3, reżim A.** „G godzin treningu na 2×T4” czyta się jako „G godzin treningu na 1×A100 40 GB”. s_m = 0,95 × najwolniejsze okno ustalone zmierzone w X00 na tej karcie (jeden proces, bez DDP). G to największa wartość, przy której przewidywany koszt każdego ramienia mieści się w budżecie USD runu, rozpisanym przed X01 w planie kroków i zatwierdzonym przez właściciela; mnożnik rozliczenia = 1, a start kontenera jest mierzony w X00 (różnica czasu po stronie klienta i w kontenerze), nie przyjmowany.
+4. **A3, parametry wspólne.** Batch globalny 16 na jednej karcie. Gdy mikro-batch 16 mieści się w 40 GB, nie ma akumulacji ani DDP, więc znika odchylenie AUD-10 względem upstreamu; SyncBN nie jest używany. Mikro-batch i gradient checkpointing zamraża X00 per ramię. FP16 autocast + GradScaler bez zmian (kontrakt repozytorium), mimo że A100 obsługuje bf16.
+5. **A1, K4-E i K4-T.** „60 h kwoty GPU w etapie A” → „60 h GPU na sprzęcie zarejestrowanym albo 60 USD, co nastąpi wcześniej”, liczone z księgi `modal_spend.json` i `budget_log.jsonl`.
+6. **Dane.** Modal pobiera BRIGHT z HF @46f202d9 tym samym `prepare_bright_v2.py` do prywatnego Volume. Przed treningiem każdy plik musi mieć sha256 równe `files_sha256` z `DATASET_MANIFEST_REDACTED.json` z K01 (inaczej kod 3). Statystyki etykiet foldu B nie opuszczają Volume ani Kaggle; lokalnie pobiera się tylko raporty, `x00_summary.json`, `budget_log.jsonl` i `final_eval.json`.
+7. **Przerwania.** Funkcje działają jako aplikacja efemeryczna (`modal run`), `retries=0`; preempcja wznawia run z checkpointu (`--resume auto`, co ≤ 15 min na Volume), a łączny czas runu z `budget_log.jsonl` nie może przekroczyć jego pozycji w planie.

@@ -28,14 +28,15 @@ import yaml
 from dmgcd.errors import CliResult, DataIntegrityError, cli_entry
 from dmgcd.io_utils import atomic_write_json, atomic_write_text, sha256_file
 from dmgcd.platform_utils import project_root
-from dmgcd.v2.x00_schema import equal_compute_plan
+from dmgcd.v2.x00_schema import CONTAINER_STARTUP_S, equal_compute_plan
 
 CAMPAIGN = {"bright_unet": "X01_b_reduced.yaml", "dual_r34_unet": "X02_m1.yaml", "damageformer": "X03_m2.yaml"}
 
 
-def plan(x00: dict[str, Any], weights: dict[str, Any], quota_per_run_h: float, billing: float) -> dict[str, Any]:
+def plan(x00: dict[str, Any], weights: dict[str, Any], quota_per_run_h: float, billing: float,
+         startup_s: float = CONTAINER_STARTUP_S) -> dict[str, Any]:
     """Frozen values for X01-X03 from the X00 summary (contract and formula: dmgcd.v2.x00_schema)."""
-    res = equal_compute_plan(x00, quota_per_run_h, billing)
+    res = equal_compute_plan(x00, quota_per_run_h, billing, startup_s=startup_s)
     for m, v in res["models"].items():
         v["encoder_weights_sha256"] = (weights.get(m) or {}).get("sha256")
     return res
@@ -49,7 +50,10 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--frozen-dir", type=Path, required=True,
                     help="committed frozen folds (configs/v2/frozen): dataset_lock.json and access_policy_frozen.json are sha-pinned")
     ap.add_argument("--quota-per-run-h", type=float, default=3.5)
-    ap.add_argument("--billing-mult", type=float, required=True, help="measured quota-h per wall-h of GPU T4 x2 (X00Quota)")
+    ap.add_argument("--billing-mult", type=float, required=True,
+                    help="Kaggle: measured quota-h per wall-h of GPU T4 x2 (X00Quota); Modal (A5): 1")
+    ap.add_argument("--startup-s", type=float, default=CONTAINER_STARTUP_S,
+                    help="container start outside the script; Modal (A5): measured by X00 (client wall minus in-container elapsed)")
     ap.add_argument("--x00-approved-by", required=True)
     ap.add_argument("--out", type=Path, default=project_root() / "configs" / "v2" / "campaign1" / "frozen")
     return ap.parse_args(argv)
@@ -64,7 +68,7 @@ def main(argv: list[str] | None = None) -> CliResult:
         raise DataIntegrityError(f"X00 verdict is {rep.get('verdict')!r}; the campaign is planned only from a PASS report", context={})
     x00 = json.loads(a.x00_summary.read_text(encoding="utf-8"))
     weights = {r["model"]: r for r in json.loads(a.weights_json.read_text(encoding="utf-8"))["files"]}
-    res = plan(x00, weights, a.quota_per_run_h, a.billing_mult)
+    res = plan(x00, weights, a.quota_per_run_h, a.billing_mult, a.startup_s)
     pins = {}
     for key, name in (("dataset_lock_sha256", "dataset_lock.json"), ("access_policy_sha256", "access_policy_frozen.json")):
         f = a.frozen_dir / name
