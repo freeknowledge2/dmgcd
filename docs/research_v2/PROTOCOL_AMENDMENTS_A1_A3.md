@@ -1,8 +1,8 @@
-# Poprawki protokołu DMGCD 2.0: A1–A5 oraz kryteria selekcji kampanii I (P02-1, P02-9)
+# Poprawki protokołu DMGCD 2.0: A1–A6 oraz kryteria selekcji kampanii I (P02-1, P02-9)
 
 Status: **PENDING_OWNER_APPROVAL**. Dokument dotyczy `RESEARCH_PROTOCOL_2.0_DRAFT.md` (Phase 01) i `EXPLORATORY_CONFIRMATORY_PROTOCOL.md` (Phase 01B). Zatwierdzenie i zamrożenie wykonuje właściciel poleceniem `python tools/research_v2/approve_prereg.py --approver "<imię>"`. Polecenie zapisuje sha256 tego pliku i reguły foldów w `configs/v2/fold_assignment_prereg.json`. Bez tego zatwierdzenia losowanie foldów (K02) jest technicznie zablokowane. Każda późniejsza zmiana tego pliku blokuje je ponownie (sprawdza to `dmgcd.v2.prereg.check_approved` i test `tests/test_freeze_folds_v2.py`).
 
-**Uwaga dotycząca H1.** A1, A2 i A4 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A5 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
+**Uwaga dotycząca H1.** A1, A2 i A4 nie zmieniają hipotezy H1 ani kryteriów jej zaliczenia (SESOI 0,03, margines NI 0,02, mapa wyników §4.1, zabezpieczenia §4.3, Welch na makro per seed, last.pt). A3 zmienia **komparator** w H1 z „najlepszy B0” na „B-REDUCED w reżimie równych obliczeń”. To zmiana definicji hipotezy, więc wymaga Twojej osobnej, jawnej zgody. Zatwierdzenie tego pliku jest tą zgodą. Zatwierdzasz A1–A6 łącznie albo zgłaszasz poprawki przed zatwierdzeniem.
 
 ## A1. Kryterium STOP K4
 
@@ -169,3 +169,13 @@ A5 ma pierwszeństwo przed A1 i A3 tam, gdzie tekst odwołuje się do Kaggle 2×
 5. **A1, K4-E i K4-T.** „60 h kwoty GPU w etapie A” → „budżet USD etapu A zatwierdzony przez właściciela”, liczony z księgi `modal_spend.json` (koszty rozliczone plus otwarte rezerwacje). Zatwierdzony dziś budżet to **30 USD łącznie** (kampania I, bez dopłat ponad kredyt Modal). Druga kampania etapu A albo jakakolwiek kwota ponad 30 USD wymaga osobnej, jawnej decyzji właściciela przed jej rozpoczęciem; do tego czasu K4-E jest spełnione po kampanii I albo po wyczerpaniu 30 USD, co nastąpi wcześniej.
 6. **Dane.** Modal pobiera BRIGHT z HF @46f202d9 tym samym `prepare_bright_v2.py` do prywatnego Volume. Przed treningiem każdy plik musi mieć sha256 równe `files_sha256` z `DATASET_MANIFEST_REDACTED.json` z K01 (inaczej kod 3). Statystyki etykiet foldu B nie opuszczają Volume ani Kaggle; lokalnie pobiera się tylko raporty, `x00_summary.json`, `budget_log.jsonl` i `final_eval.json`.
 7. **Przerwania.** Funkcje działają jako aplikacja efemeryczna (`modal run`), `retries=0`; preempcja wznawia run z checkpointu (`--resume auto`, co ≤ 15 min na Volume), a łączny czas runu z `budget_log.jsonl` nie może przekroczyć jego pozycji w planie.
+
+## A6. Wyłączenie potwierdzonych bliskich duplikatów między zdarzeniami przed losowaniem foldów (decyzja właściciela z 2026-12-30)
+
+K01 (run `4beca2b22a4c411a970284192a244c73`) znalazł 5 potwierdzonych par bardzo podobnych obrazów „przed” z różnych zdarzeń: 1 parę bata–morocco i 4 pary congo–morocco. Para jest potwierdzona, gdy ma równy aHash, MAD miniatur ≤ 4 i odchylenie standardowe miniatury ≥ 8. Para rozdzielona między fold A i fold B oznacza STOP bez ponownego losowania. Pary obejmują 7 różnych kafli, bo kafle się powtarzają: `congo-volcano_00000117` jest w 3 parach, a `morocco-earthquake_00000266` w 2.
+
+1. **Reguła.** Przed losowaniem oba kafle każdej potwierdzonej pary są wyłączane ze wszystkich foldów. Każdy kafel liczy się raz, więc wyłączonych jest 7 z 3395 kafli i zostaje 3388. Reguła jest zapisana w `configs/v2/fold_assignment_prereg.json` (`pre_draw_exclusions`, źródło `validation.cross_event_near_duplicates`, `tiles: both_of_each_pair`) i w `known_limitations`.
+2. **Skład i zapis.** Skład zdarzeń do losowania liczy się z manifestu bez wyłączonych kafli (`composition_effective.csv`). Lista wyłączonych kafli trafia do zamrożonego zapisu foldów.
+3. **Bez wpływu etykiet.** Reguła korzysta wyłącznie z obrazów „przed”, nigdy z masek ani statystyk etykiet.
+4. **Co się nie zmienia.** Kod losowania `src/dmgcd/folds_v2.py` (pinowany sha256), seed 20261216, n_a = n_b = 3, K = 50 i pojedyncze losowanie. Kontrola po losowaniu zostaje: każdy bliski duplikat rozdzielony między foldy nadal oznacza STOP.
+5. **Ograniczenie.** Wyłączenie zmniejsza zbiór bata, congo i morocco o 7 kafli (0,2 %). Wyniki raportuje się dla 3388 kafli.
