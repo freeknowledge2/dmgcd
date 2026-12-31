@@ -116,3 +116,18 @@ def test_connector_settle_uses_spawn_to_finish_wall_and_volume_ledger(monkeypatc
     assert out["ledger"]["spent_usd"] == pytest.approx(out["settled"]["rate_usd_per_h"] * 0.5, abs=1e-3)
     with pytest.raises(Exception, match="settled once"):
         cd.settle("fc-1")
+
+
+def test_connector_settle_books_full_timeout_when_the_outcome_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    import connector_driver as cd
+
+    vol = _FakeVol()
+    monkeypatch.setattr(cd, "_vol", lambda: vol)
+    led, calls_path = cd._ledger(vol)
+    e = led.reserve("prepare", gpu=None, cpu_cores=4.0, mem_gib=16.0, timeout_s=14400)
+    cd._push(vol, led.path, cd.LEDGER_PATH)
+    calls_path.write_text(json.dumps({"fc-2": {"entry_id": e["id"], "what": "prepare", "spawned_unix": 1.0, "timeout_s": 14400}}))
+    cd._push(vol, calls_path, cd.CALLS_PATH)
+    monkeypatch.setattr(cd, "poll", lambda cid: {"status": "unknown", "call_id": cid, "error": "ConnectionError: reset"})
+    out = cd.settle("fc-2")
+    assert out["settled"]["client_wall_s"] == 14400.0 and out["settled"]["outcome"].startswith("unknown_full_timeout")

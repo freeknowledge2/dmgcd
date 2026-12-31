@@ -165,13 +165,9 @@ def spawn(what: str, minutes: int) -> dict:
     _push(vol, led.path, LEDGER_PATH)
     calls = json.loads(calls_path.read_text(encoding="utf-8")) if calls_path.is_file() else {}
     t = time.time()
-    try:
-        with app_v2.app.run(detach=True):
-            fc = fn.spawn(*args)
-    except BaseException:
-        led.settle(entry["id"], time.time() - t, "spawn_error")  # nothing started long enough to cost the reservation
-        _push(vol, led.path, LEDGER_PATH)
-        raise
+    # On an error here the reservation stays open (worst case booked): a call may have started before the error.
+    with app_v2.app.run(detach=True):
+        fc = fn.spawn(*args)
     calls[fc.object_id] = {"entry_id": entry["id"], "what": what, "spawned_unix": t, "timeout_s": timeout}
     calls_path.write_text(json.dumps(calls, indent=1), encoding="utf-8")
     _push(vol, calls_path, CALLS_PATH)
@@ -187,12 +183,20 @@ def settle(call_id: str) -> dict:
     if call_id not in calls:
         raise SystemExit(f"call {call_id} is not in {CALLS_PATH}")
     st = poll(call_id)
-    if st["status"] != "done":
+    c = calls[call_id]
+    if st["status"] == "pending":
         return {**st, "ledger": led.summary()}
-    res, c = st["result"], calls[call_id]
-    end = float(res.get("finished_unix") or time.time()) if isinstance(res, dict) else time.time()
-    outcome = "ok" if not isinstance(res, dict) or res.get("exit_code", 0) == 0 else f"exit_{res.get('exit_code')}"
-    e = led.settle(c["entry_id"], max(0.0, end - float(c["spawned_unix"])), outcome)
+    if st["status"] == "unknown":
+        # never under-book: without the function's own finish time the whole timeout is charged
+        wall, outcome = float(c["timeout_s"]), f"unknown_full_timeout: {st['error'][:200]}"
+    else:
+        res = st["result"]
+        if not isinstance(res, dict) or not res.get("finished_unix"):
+            wall, outcome = float(c["timeout_s"]), "no_finish_time_full_timeout"
+        else:
+            wall = max(0.0, float(res["finished_unix"]) - float(c["spawned_unix"]))
+            outcome = "ok" if res.get("exit_code", 0) == 0 else f"exit_{res.get('exit_code')}"
+    e = led.settle(c["entry_id"], wall, outcome)
     _push(vol, led.path, LEDGER_PATH)
     return {"settled": e, "ledger": led.summary()}
 
@@ -205,8 +209,10 @@ def poll(call_id: str) -> dict:
         res = modal.FunctionCall.from_id(call_id).get(timeout=0)
     except TimeoutError:
         return {"status": "pending", "call_id": call_id}
-    except Exception as e:  # noqa: BLE001 - a failed remote call (exception, timeout) is a result, not a driver error
-        return {"status": "done", "result": {"exit_code": "remote_error", "error": f"{type(e).__name__}: {e}"}}
+    except Exception as e:  # noqa: BLE001
+        # A remote exception or a Modal timeout ends the call, but a network or auth error of this client does not, and
+        # the two cannot be told apart reliably: report it as "unknown" and let settle book the full timeout.
+        return {"status": "unknown", "call_id": call_id, "error": f"{type(e).__name__}: {e}"}
     if isinstance(res, dict) and "files" in res:
         res = {**res, "files": sorted(res["files"])}
     return {"status": "done", "result": res}
