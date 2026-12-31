@@ -46,7 +46,7 @@ def dockerfile(repo: Path = REPO) -> str:
             if ln.strip() and not ln.startswith("#")]
     torch, tv, index = "2.11.0", "0.26.0", "https://download.pytorch.org/whl/cu130"
     return "\n".join([
-        "FROM python:3.11-slim-bookworm",
+        "FROM python:3.13-slim-bookworm",
         "RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*",
         f"RUN pip install --no-cache-dir torch=={torch} torchvision=={tv} --index-url {index}",
         "RUN pip install --no-cache-dir " + " ".join(reqs),

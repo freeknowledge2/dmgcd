@@ -57,7 +57,7 @@ sys.path.insert(0, str(HERE))
 GPU = "A100-40GB"  # exact string: plain "A100" may be served by an 80 GB card (A5 point 1)
 GPU_CPU, GPU_MEM_GIB = 8.0, 32.0
 PREP_CPU, PREP_MEM_GIB = 4.0, 16.0
-PYTHON = "3.11"
+PYTHON = "3.13"  # Kaggle K00-K03 ran Python 3.13; requirements-kaggle.txt pins need >= 3.12 (contourpy 1.4.0)
 TORCH = "2.11.0"
 TORCHVISION = "0.26.0"  # the pair verified in K00; unpinned, timm would pull a newer torchvision and replace torch
 TORCH_INDEX = "https://download.pytorch.org/whl/cu130"
