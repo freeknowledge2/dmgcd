@@ -131,3 +131,7 @@ def test_connector_settle_books_full_timeout_when_the_outcome_is_unknown(monkeyp
     monkeypatch.setattr(cd, "poll", lambda cid: {"status": "unknown", "call_id": cid, "error": "ConnectionError: reset"})
     out = cd.settle("fc-2")
     assert out["settled"]["client_wall_s"] == 14400.0 and out["settled"]["outcome"].startswith("unknown_full_timeout")
+
+
+def test_connector_mode_returns_only_file_names() -> None:
+    assert 'if MODE == "connector":\n        return {str(p.relative_to(root)): ""' in SRC

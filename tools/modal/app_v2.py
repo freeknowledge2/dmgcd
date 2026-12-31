@@ -211,6 +211,11 @@ def _committer(stop: threading.Event) -> None:
 
 
 def _light_files(root: Path) -> dict[str, str]:
+    """Bodies of the light files under ``root`` (local mode). In connector mode only their names: a large return value is
+    stored by Modal as a blob behind a CDN host the connector sandbox cannot reach (X00 2026-12-31), and the files are on
+    the Volume anyway (read them with ``connector_driver.py cat``)."""
+    if MODE == "connector":
+        return {str(p.relative_to(root)): "" for p in sorted(root.rglob("*")) if p.is_file() and p.name in FETCH_NAMES}
     return {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
             for p in sorted(root.rglob("*")) if p.is_file() and p.name in FETCH_NAMES and p.stat().st_size < 20_000_000}
 
