@@ -68,3 +68,51 @@ def test_connector_driver_dockerfile_and_cat_guard() -> None:
     assert "DMGCD_MODAL_MODE=connector" in df and "timm==" in df
     with pytest.raises(SystemExit):
         cd.cat("input/kaggle/k01/DATASET_MANIFEST_REDACTED.json")
+
+
+class _FakeVol:
+    """In-memory stand-in for modal.Volume (read_file / batch_upload.put_file)."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+
+    def read_file(self, path: str):  # noqa: ANN201
+        key = "/" + path.lstrip("/")
+        if key not in self.files:
+            raise FileNotFoundError(f"{path} not found")
+        return iter([self.files[key]])
+
+    def batch_upload(self, force: bool = False):  # noqa: ANN201
+        vol = self
+
+        class _Up:
+            def __enter__(self):  # noqa: ANN204
+                return self
+
+            def __exit__(self, *a: object) -> None:
+                return None
+
+            def put_file(self, src: str, dst: str) -> None:
+                vol.files[dst] = Path(src).read_bytes()
+
+        return _Up()
+
+
+def test_connector_settle_uses_spawn_to_finish_wall_and_volume_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
+    import connector_driver as cd
+
+    vol = _FakeVol()
+    monkeypatch.setattr(cd, "_vol", lambda: vol)
+    led, calls_path = cd._ledger(vol)
+    e = led.reserve("x00", gpu="A100-40GB", cpu_cores=8.0, mem_gib=32.0, timeout_s=2700)
+    cd._push(vol, led.path, cd.LEDGER_PATH)
+    calls_path.write_text(json.dumps({"fc-1": {"entry_id": e["id"], "what": "x00", "spawned_unix": 1000.0, "timeout_s": 2700}}))
+    cd._push(vol, calls_path, cd.CALLS_PATH)
+    monkeypatch.setattr(cd, "poll", lambda cid: {"status": "pending", "call_id": cid})
+    assert cd.settle("fc-1")["status"] == "pending"
+    monkeypatch.setattr(cd, "poll", lambda cid: {"status": "done", "result": {"exit_code": 0, "finished_unix": 1000.0 + 1800}})
+    out = cd.settle("fc-1")
+    assert out["settled"]["client_wall_s"] == 1800.0 and out["ledger"]["open_reservations_usd"] == 0
+    assert out["ledger"]["spent_usd"] == pytest.approx(out["settled"]["rate_usd_per_h"] * 0.5, abs=1e-3)
+    with pytest.raises(Exception, match="settled once"):
+        cd.settle("fc-1")

@@ -12,8 +12,11 @@ first extracts ``upload/code.tar`` to ``/tmp/code`` and runs this file from ther
     poll <call id>              {"status": "pending"} or the result without file bodies
     cat <volume path>           a light file from the Volume (reports, summaries, logs only)
 
-The USD ledger is kept by the operator outside Modal (``modal_ledger.Ledger``): reserve before ``spawn`` with the
-timeout printed here, settle after ``poll`` with ``finished_unix - spawned_unix``.
+    settle <call id>            when the call is done: settle its ledger entry with finished_unix - spawned_unix
+
+The USD ledger (``modal_ledger.Ledger``, cap 25 USD) lives on the Volume at ``ledger/modal_spend.json``: ``spawn``
+reserves the worst case (timeout x full rate x 1.10) before it starts anything and refuses when the reservation does not
+fit; the call id, entry id and start time are recorded in ``ledger/calls.json`` for ``settle``.
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ VOLUME = "dmgcd-v2"
 CAT_NAMES = ("stage_report.json", "stage_log.txt", "x00_summary.json", "gpu_util.csv", "budget_log.jsonl", "prepare_summary.json",
              "plan.txt", "extract.txt", "weights.txt", "report.json", "train_summary.json", "final_eval.json")
 CAT_MAX_BYTES = 2_000_000
+LEDGER_PATH, CALLS_PATH = "ledger/modal_spend.json", "ledger/calls.json"
+RATES = {"prepare": (None, 4.0, 16.0), "x00": ("A100-40GB", 8.0, 32.0)}  # gpu, cpu cores, memory GiB (as app_v2.py)
 
 
 def dockerfile(repo: Path = REPO) -> str:
@@ -111,6 +116,32 @@ def stage_inputs() -> dict:
     return {"n_files": len(plan), "by_stage": by_stage}
 
 
+def _pull(vol, path: str, local: Path) -> Path:  # noqa: ANN001
+    """Copy a Volume file to ``local`` if it exists (a missing ledger is an empty ledger)."""
+    try:
+        data = b"".join(vol.read_file(path))
+    except Exception as e:  # noqa: BLE001
+        if "not found" in str(e).lower() or "no such" in str(e).lower():
+            return local
+        raise
+    local.write_bytes(data)
+    return local
+
+
+def _push(vol, local: Path, path: str) -> None:  # noqa: ANN001
+    with vol.batch_upload(force=True) as up:
+        up.put_file(str(local), "/" + path)
+
+
+def _ledger(vol):  # noqa: ANN001, ANN202
+    sys.path.insert(0, str(HERE))
+    sys.path.insert(0, str(REPO / "src"))
+    from modal_ledger import Ledger
+
+    d = Path(tempfile.mkdtemp())
+    return Ledger(_pull(vol, LEDGER_PATH, d / "modal_spend.json")), _pull(vol, CALLS_PATH, d / "calls.json")
+
+
 def spawn(what: str, minutes: int) -> dict:
     """Start ``prepare_remote`` or ``x00_remote`` in a detached ephemeral app; never waits for it."""
     if not os.environ.get("DMGCD_MODAL_IMAGE_ID"):
@@ -127,10 +158,43 @@ def spawn(what: str, minutes: int) -> dict:
         fn, args = app_v2.x00_remote.with_options(timeout=timeout), (minutes * 60 - app_v2.REPORT_RESERVE_S,)
     else:
         raise SystemExit(f"spawn {what!r}: expected prepare or x00")
-    with app_v2.app.run(detach=True):
-        t = time.time()
-        fc = fn.spawn(*args)
-    return {"call_id": fc.object_id, "what": what, "timeout_s": timeout, "spawned_unix": t}
+    vol = _vol()
+    led, calls_path = _ledger(vol)
+    gpu, cpu, mem = RATES[what]
+    entry = led.reserve(what, gpu=gpu, cpu_cores=cpu, mem_gib=mem, timeout_s=timeout)  # refuses over the 25 USD cap
+    _push(vol, led.path, LEDGER_PATH)
+    calls = json.loads(calls_path.read_text(encoding="utf-8")) if calls_path.is_file() else {}
+    t = time.time()
+    try:
+        with app_v2.app.run(detach=True):
+            fc = fn.spawn(*args)
+    except BaseException:
+        led.settle(entry["id"], time.time() - t, "spawn_error")  # nothing started long enough to cost the reservation
+        _push(vol, led.path, LEDGER_PATH)
+        raise
+    calls[fc.object_id] = {"entry_id": entry["id"], "what": what, "spawned_unix": t, "timeout_s": timeout}
+    calls_path.write_text(json.dumps(calls, indent=1), encoding="utf-8")
+    _push(vol, calls_path, CALLS_PATH)
+    return {"call_id": fc.object_id, "what": what, "timeout_s": timeout, "spawned_unix": t,
+            "reserved_usd": entry["reserved_usd"], "ledger": led.summary()}
+
+
+def settle(call_id: str) -> dict:
+    """Settle the ledger entry of a finished call (wall time from spawn to the function's own finish time)."""
+    vol = _vol()
+    led, calls_path = _ledger(vol)
+    calls = json.loads(calls_path.read_text(encoding="utf-8")) if calls_path.is_file() else {}
+    if call_id not in calls:
+        raise SystemExit(f"call {call_id} is not in {CALLS_PATH}")
+    st = poll(call_id)
+    if st["status"] != "done":
+        return {**st, "ledger": led.summary()}
+    res, c = st["result"], calls[call_id]
+    end = float(res.get("finished_unix") or time.time()) if isinstance(res, dict) else time.time()
+    outcome = "ok" if not isinstance(res, dict) or res.get("exit_code", 0) == 0 else f"exit_{res.get('exit_code')}"
+    e = led.settle(c["entry_id"], max(0.0, end - float(c["spawned_unix"])), outcome)
+    _push(vol, led.path, LEDGER_PATH)
+    return {"settled": e, "ledger": led.summary()}
 
 
 def poll(call_id: str) -> dict:
@@ -141,6 +205,8 @@ def poll(call_id: str) -> dict:
         res = modal.FunctionCall.from_id(call_id).get(timeout=0)
     except TimeoutError:
         return {"status": "pending", "call_id": call_id}
+    except Exception as e:  # noqa: BLE001 - a failed remote call (exception, timeout) is a result, not a driver error
+        return {"status": "done", "result": {"exit_code": "remote_error", "error": f"{type(e).__name__}: {e}"}}
     if isinstance(res, dict) and "files" in res:
         res = {**res, "files": sorted(res["files"])}
     return {"status": "done", "result": res}
@@ -148,7 +214,7 @@ def poll(call_id: str) -> dict:
 
 def cat(path: str) -> str:
     """A light file from the Volume; refuses manifests, masks and anything not in CAT_NAMES."""
-    if Path(path).name not in CAT_NAMES and not path.endswith(".console.txt"):
+    if Path(path).name not in CAT_NAMES + ("modal_spend.json", "calls.json") and not path.endswith(".console.txt"):
         raise SystemExit(f"{path!r} is not a light report/log file ({CAT_NAMES})")
     data = b"".join(_vol().read_file(path))
     return data[:CAT_MAX_BYTES].decode("utf-8", errors="replace")
@@ -167,6 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--minutes", type=int, default=40)
     p = sub.add_parser("poll")
     p.add_argument("call_id")
+    p = sub.add_parser("settle")
+    p.add_argument("call_id")
     p = sub.add_parser("cat")
     p.add_argument("path")
     a = ap.parse_args(argv)
@@ -176,7 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         print(cat(a.path))
     else:
         out = {"stage-code": lambda: stage_code(a.commit), "stage-inputs": stage_inputs,
-               "spawn": lambda: spawn(a.what, a.minutes), "poll": lambda: poll(a.call_id)}[a.cmd]()
+               "spawn": lambda: spawn(a.what, a.minutes), "poll": lambda: poll(a.call_id),
+               "settle": lambda: settle(a.call_id)}[a.cmd]()
         print(json.dumps(out, indent=1, default=str))
     return 0
 
