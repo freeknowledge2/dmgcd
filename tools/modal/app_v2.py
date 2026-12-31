@@ -37,7 +37,21 @@ from typing import Any
 import modal
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
+MNT = Path("/vol")
+# MODE "local": ``modal run`` from a repository checkout; the code snapshot is baked into the image at /code.
+# MODE "connector": launched by tools/modal/connector_driver.py from a Modal sandbox (no repository, no local token); the
+# image is prebuilt (DMGCD_MODAL_IMAGE_ID, Dockerfile from connector_driver.py) and the code snapshot is read from the
+# Volume at /vol/code/current, uploaded from the owner's checkout (``git archive``) through a one-time Volume URL.
+MODE = os.environ.get("DMGCD_MODAL_MODE", "local")
+VOLUME_CODE = MNT / "code" / "current"
+if modal.is_local():
+    CODE = Path("/code") if MODE == "local" else VOLUME_CODE
+    # this file is tools/modal/app_v2.py of a checkout (local) or of the extracted snapshot (connector driver)
+    REPO = HERE.parents[1]
+else:
+    # in the container Modal mounts this file as /root/app_v2.py (no parents[1]); the code is at /code or on the Volume
+    CODE = Path("/code") if Path("/code/pyproject.toml").is_file() else VOLUME_CODE
+    REPO = CODE
 sys.path.insert(0, str(HERE))
 
 GPU = "A100-40GB"  # exact string: plain "A100" may be served by an 80 GB card (A5 point 1)
@@ -45,11 +59,10 @@ GPU_CPU, GPU_MEM_GIB = 8.0, 32.0
 PREP_CPU, PREP_MEM_GIB = 4.0, 16.0
 PYTHON = "3.11"
 TORCH = "2.11.0"
+TORCHVISION = "0.26.0"  # the pair verified in K00; unpinned, timm would pull a newer torchvision and replace torch
 TORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 VOLUME = "dmgcd-v2"
-MNT = Path("/vol")
 INPUT = MNT / "input" / "kaggle"
-CODE = Path("/code")
 REPORT_RESERVE_S = 300  # the stage or trainer stops this long before the Modal timeout, so reports are always written
 COMMIT_EVERY_S = 600  # Volume commit cadence during training (checkpoints are written every <= 15 min)
 FETCH_NAMES = ("stage_report.json", "stage_log.txt", "x00_summary.json", "gpu_util.csv", "budget_log.jsonl", "train_summary.json",
@@ -75,17 +88,35 @@ def _code_snapshot() -> tuple[str, str]:
     return str(dest), commit
 
 
-if modal.is_local():
-    CODE_DIR, COMMIT = _code_snapshot()
-else:
-    CODE_DIR, COMMIT = str(CODE), os.environ.get("DMGCD_CODE_COMMIT", "unknown")
+def _commit_of(code: Path) -> str:
+    try:
+        return json.loads((code / "CODE_VERSION.json").read_text(encoding="utf-8-sig")).get("commit", "unknown")
+    except (OSError, ValueError):
+        return "unknown"
 
-image = (modal.Image.debian_slim(python_version=PYTHON)
-         .apt_install("git")
-         .pip_install(f"torch=={TORCH}", index_url=TORCH_INDEX)
-         .pip_install_from_requirements(str(REPO / "requirements-kaggle.txt"))
-         .env({"PYTHONPATH": str(CODE / "src"), "DMGCD_REPO": str(CODE), "DMGCD_CODE_COMMIT": COMMIT, "PYTHONUNBUFFERED": "1"})
-         .add_local_dir(CODE_DIR, str(CODE)))
+
+if MODE not in ("local", "connector"):
+    raise SystemExit(f"DMGCD_MODAL_MODE={MODE!r}; expected 'local' or 'connector'")
+if modal.is_local() and MODE == "local":
+    CODE_DIR, COMMIT = _code_snapshot()
+elif modal.is_local():
+    CODE_DIR, COMMIT = str(REPO), _commit_of(REPO)
+else:
+    CODE_DIR, COMMIT = str(CODE), os.environ.get("DMGCD_CODE_COMMIT") or _commit_of(CODE)
+
+if MODE == "connector":
+    if modal.is_local() and not os.environ.get("DMGCD_MODAL_IMAGE_ID"):
+        raise SystemExit("connector mode needs DMGCD_MODAL_IMAGE_ID (build it from connector_driver.py dockerfile)")
+    image = modal.Image.from_id(os.environ["DMGCD_MODAL_IMAGE_ID"]) if modal.is_local() else modal.Image.debian_slim()
+else:
+    image = (modal.Image.debian_slim(python_version=PYTHON)
+             .apt_install("git")
+             .pip_install(f"torch=={TORCH}", f"torchvision=={TORCHVISION}", index_url=TORCH_INDEX)
+             .pip_install_from_requirements(str(REPO / "requirements-kaggle.txt"))
+             .run_commands(f"python -c \"import torch, torchvision; assert torch.__version__.startswith('{TORCH}') and "
+                           f"torchvision.__version__.startswith('{TORCHVISION}'), (torch.__version__, torchvision.__version__)\"")
+             .env({"PYTHONPATH": str(CODE / "src"), "DMGCD_REPO": str(CODE), "DMGCD_CODE_COMMIT": COMMIT, "PYTHONUNBUFFERED": "1"})
+             .add_local_dir(CODE_DIR, str(CODE)))
 vol = modal.Volume.from_name(VOLUME, create_if_missing=True)
 app = modal.App("dmgcd-v2", image=image)
 
@@ -118,6 +149,7 @@ def _sha(p: Path) -> str:
 @app.function(volumes={str(MNT): vol}, cpu=PREP_CPU, memory=int(PREP_MEM_GIB * 1024), timeout=4 * 3600, retries=0)
 def prepare_remote() -> dict[str, Any]:
     """Extract R-core from the pinned HF revision and accept it only if it is byte-identical to the K01 extraction."""
+    t_start = time.time()
     vol.reload()
     for s in ("K00", "K01", "K02", "K03"):
         p, r = _newest_report(s)
@@ -131,12 +163,15 @@ def prepare_remote() -> dict[str, Any]:
     shutil.rmtree(staging, ignore_errors=True)
     tool = ["python", "tools/research_v2/prepare_bright_v2.py"]
     rc = _run([*tool, "--plan", "--work-dir", "/tmp/bright_work", "--out", "/tmp/plan"], logs / "plan.txt")
-    rc = rc or _run([*tool, "--extract", "--work-dir", "/tmp/bright_work", "--budget-gb", "15", "--out", str(staging)], logs / "extract.txt")
+    rc = rc or _run([*tool, "--extract", "--work-dir", "/tmp/bright_work", "--budget-gb", "15", "--pack", "zip", "--out", str(staging)], logs / "extract.txt")
     if rc:
         raise RuntimeError(f"prepare_bright_v2.py failed (exit {rc}); see /vol/data/logs")
     man = json.loads((staging / "DATASET_MANIFEST.json").read_text(encoding="utf-8"))
     mine = {f["path"]: f["sha256"] for f in man["files"]}
-    rehash_bad = [p for p, h in mine.items() if _sha(staging / p) != h]
+    sys.path.insert(0, str(CODE / "src"))
+    from dmgcd.v2.packed import sha256 as packed_sha256  # same packs as K01 (17.8 GB unpacked > 15 GB budget)
+
+    rehash_bad = [p for p, h in mine.items() if packed_sha256(staging, p) != h]
     missing = sorted(set(red["files_sha256"]) - set(mine))
     extra = sorted(set(mine) - set(red["files_sha256"]))
     differ = sorted(p for p in set(mine) & set(red["files_sha256"]) if mine[p] != red["files_sha256"][p])
@@ -161,6 +196,7 @@ def prepare_remote() -> dict[str, Any]:
             shutil.copy2(src, wf_path.parent / src.name)
     out["weights_identical_to_k03"] = w_ok
     out["verdict"] = "PASS" if out["data_identical_to_k01"] and all(w_ok.values()) else "FAIL"
+    out.update(code_commit=COMMIT, container_wall_s=round(time.time() - t_start, 1), finished_unix=time.time())
     (MNT / "data" / "prepare_summary.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
     vol.commit()
     return out
@@ -182,6 +218,7 @@ def _light_files(root: Path) -> dict[str, str]:
 @app.function(volumes={str(MNT): vol}, gpu=GPU, cpu=GPU_CPU, memory=int(GPU_MEM_GIB * 1024), timeout=2 * 3600, retries=0)
 def x00_remote(wall_s: float) -> dict[str, Any]:
     """X00 on one A100-40GB (profile ``modal_a100_40gb`` of x00_gpu.py); returns the light outputs."""
+    t_start = time.time()
     vol.reload()
     out = MNT / "runs" / "x00" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     stop = threading.Event()
@@ -193,7 +230,8 @@ def x00_remote(wall_s: float) -> dict[str, Any]:
     finally:
         stop.set()
         vol.commit()
-    return {"exit_code": rc, "out": str(out), "files": _light_files(out)}
+    return {"exit_code": rc, "out": str(out), "code_commit": COMMIT, "container_wall_s": round(time.time() - t_start, 1),
+            "finished_unix": time.time(), "files": _light_files(out)}
 
 
 @app.function(volumes={str(MNT): vol}, gpu=GPU, cpu=GPU_CPU, memory=int(GPU_MEM_GIB * 1024), timeout=24 * 3600, retries=0)
@@ -255,16 +293,14 @@ def _save(files: dict[str, str], dest: Path) -> None:
 
 @app.local_entrypoint()
 def upload_inputs(stage_root: str) -> None:
-    """Copy the fetched K00-K03 outputs (light files only) to ``/vol/input/kaggle`` (no GPU, negligible cost)."""
-    root = Path(stage_root)
+    """Copy the fetched K00-K03 outputs (light files only) to ``/vol/input/kaggle/<k0x>/`` (no GPU, negligible cost)."""
+    from inputs_v2 import upload_plan
+
+    plan = upload_plan(Path(stage_root))
     with vol.batch_upload(force=True) as up:
-        n = 0
-        for s in ("k00", "k01", "k02", "k03"):
-            for p in sorted((root / s).rglob("*")):
-                if p.is_file() and p.stat().st_size < 50_000_000 and p.name not in ("DATASET_MANIFEST.json", "composition.csv"):
-                    up.put_file(str(p), f"/input/kaggle/{p.relative_to(root).as_posix()}")
-                    n += 1
-    print(f"uploaded {n} files from {root} to volume {VOLUME}:/input/kaggle")
+        for src, dst in plan:
+            up.put_file(str(src), dst)
+    print(f"uploaded {len(plan)} files from {stage_root} to volume {VOLUME}:/input/kaggle")
 
 
 @app.local_entrypoint()
