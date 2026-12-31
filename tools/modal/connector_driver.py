@@ -75,8 +75,10 @@ def _read_tar(vol, path: str, dest: Path) -> tarfile.TarFile:  # noqa: ANN001
 def _remove(vol, path: str) -> None:  # noqa: ANN001
     try:
         vol.remove_file(path, recursive=True)
-    except Exception as e:  # noqa: BLE001 - a missing path is fine; anything else is reported
-        if "not found" not in str(e).lower() and "no such" not in str(e).lower():
+    except FileNotFoundError:  # a missing path is fine
+        pass
+    except Exception as e:  # noqa: BLE001 - older clients report a missing path as NotFoundError
+        if "not found" not in str(e).lower() and "does not exist" not in str(e).lower():
             raise
 
 
@@ -120,10 +122,8 @@ def _pull(vol, path: str, local: Path) -> Path:  # noqa: ANN001
     """Copy a Volume file to ``local`` if it exists (a missing ledger is an empty ledger)."""
     try:
         data = b"".join(vol.read_file(path))
-    except Exception as e:  # noqa: BLE001
-        if "not found" in str(e).lower() or "no such" in str(e).lower():
-            return local
-        raise
+    except FileNotFoundError:  # modal raises it for a missing Volume path ("... does not exist")
+        return local
     local.write_bytes(data)
     return local
 
