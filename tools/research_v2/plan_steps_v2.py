@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> CliResult:
                 raise DataIntegrityError(f"no encoder weights sha256 for {m} in {a.weights_json}", context={})
             cfg["encoder_weights_sha256"] = v["encoder_weights_sha256"]
         head = (f"# FROZEN by plan_steps_v2.py from X00 (report sha256 {sha256_file(a.x00_report)[:16]}..., approved by "
-                f"{a.x00_approved_by}); equal-compute regime A3: G = {res['train_h_equal_G']} h training on 2x T4.\n")
+                f"{a.x00_approved_by}); equal-compute regime A3: G = {res['train_h_equal_G']} h training on the X00 hardware.\n")
         atomic_write_text(a.out / fname, head + yaml.safe_dump(cfg, sort_keys=False))
     res.update(x00_report_sha256=sha256_file(a.x00_report), x00_summary_sha256=sha256_file(a.x00_summary), x00_approved_by=a.x00_approved_by)
     atomic_write_json(a.out / "campaign1_plan.json", res)

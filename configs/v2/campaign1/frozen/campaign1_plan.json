@@ -1,0 +1,78 @@
+{
+  "schema": "dmgcd.x00_summary/2",
+  "quota_per_run_h": 1.0631421,
+  "billing_mult": 1.0,
+  "wall_h_per_run": 1.0631,
+  "train_h_equal_G": 0.9482,
+  "n_evals_incl_final": 4,
+  "global_batch": 16,
+  "margins": {
+    "container_startup_s": 180.0,
+    "overhead": 1.25,
+    "throughput": 0.95,
+    "max_eval_fraction": 0.2
+  },
+  "models": {
+    "bright_unet": {
+      "samples_per_s_median": 42.623,
+      "samples_per_s_plan": 34.7757,
+      "eval_full_fold_A_s": 37.1566,
+      "eval_s_per_tile_measured": 0.1097,
+      "ckpt_s": 2.3262,
+      "startup_s": 186.8338,
+      "max_steps": 7418,
+      "eval_every_steps": 1855,
+      "n_evals_incl_final": 4,
+      "samples": 118688,
+      "epochs_of_fold_T": 50.1,
+      "predicted_wall_h": 1.0477,
+      "predicted_quota_h": 1.0477,
+      "micro_batch": 16,
+      "grad_checkpoint": false,
+      "encoder_weights_sha256": null
+    },
+    "dual_r34_unet": {
+      "samples_per_s_median": 41.976,
+      "samples_per_s_plan": 34.0898,
+      "eval_full_fold_A_s": 30.2229,
+      "eval_s_per_tile_measured": 0.0892,
+      "ckpt_s": 6.4875,
+      "startup_s": 190.795,
+      "max_steps": 7272,
+      "eval_every_steps": 1818,
+      "n_evals_incl_final": 4,
+      "samples": 116352,
+      "epochs_of_fold_T": 49.114,
+      "predicted_wall_h": 1.0527,
+      "predicted_quota_h": 1.0527,
+      "micro_batch": 16,
+      "grad_checkpoint": false,
+      "encoder_weights_sha256": "2173373dac813fc5ff4b16f7403b6f7b53b8401e4aa1019bef824f333fbaf583"
+    },
+    "damageformer": {
+      "samples_per_s_median": 30.827,
+      "samples_per_s_plan": 29.1156,
+      "eval_full_fold_A_s": 36.3627,
+      "eval_s_per_tile_measured": 0.1073,
+      "ckpt_s": 7.7062,
+      "startup_s": 191.4538,
+      "max_steps": 6211,
+      "eval_every_steps": 1553,
+      "n_evals_incl_final": 4,
+      "samples": 99376,
+      "epochs_of_fold_T": 41.949,
+      "predicted_wall_h": 1.0631,
+      "predicted_quota_h": 1.0631,
+      "micro_batch": 16,
+      "grad_checkpoint": false,
+      "encoder_weights_sha256": "704ceda373461b0a224fcdddd75cd2a5e9f8064512ed47adbddef7f343fd147b"
+    }
+  },
+  "pinned_inputs": {
+    "dataset_lock_sha256": "e28c26d0b4460ff2b8e1841c2dc6c56dc62998372bf02c4fbaea3d6567a754ef",
+    "access_policy_sha256": "2aec286131971b5e96e134b7eeb4e4e7f519706de88f7815347c66343bc7b24a"
+  },
+  "x00_report_sha256": "fd8ad46cf43c180edf5d1ea1c9cbaeb0122f3529c9cfe93d51c6410072df1f2a",
+  "x00_summary_sha256": "d51ad1455a136b8cbb8ee2ff43032851ce306b4bb7ad0b35bbf6757c2e3d7a57",
+  "x00_approved_by": "Antek (decision card 2026-12-31 18:02 UTC: Tak, X01-X03)"
+}

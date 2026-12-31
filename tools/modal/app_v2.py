@@ -242,24 +242,44 @@ def x00_remote(wall_s: float) -> dict[str, Any]:
 @app.function(volumes={str(MNT): vol}, gpu=GPU, cpu=GPU_CPU, memory=int(GPU_MEM_GIB * 1024), timeout=24 * 3600, retries=0)
 def train_remote(config: str, run_name: str, session_h: float, run_cap_h: float) -> dict[str, Any]:
     """One training session; ``run_cap_h`` bounds the run's wall time summed over all its sessions (preemption, resume)."""
+    t_start = time.time()
     vol.reload()
     sys.path.insert(0, str(CODE / "src"))
+    import yaml
+
     from dmgcd.v2.budget import summarise_budget_log
 
     run_dir = MNT / "runs" / run_name
     used_h = summarise_budget_log(run_dir / "budget_log.jsonl")["session_wall_s"] / 3600.0
     budget_h = min(session_h, run_cap_h - used_h)
     if budget_h <= 0.05:
-        return {"exit_code": 0, "status": "run_cap_reached", "used_h": round(used_h, 4), "files": _light_files(run_dir)}
+        return {"exit_code": 0, "status": "run_cap_reached", "used_h": round(used_h, 4), "finished_unix": time.time(),
+                "files": _light_files(run_dir)}
+    # Runtime locations (not hashed by the trainer): data checked by prepare_remote against K01, folds from K02, weights
+    # from K03 (copied next to weights_fetch.json by prepare_remote after their sha256 matched).
+    data, folds = _newest_report("K01")[0].parent / "bright_v2", _newest_report("K02")[0].parent / "folds"
+    k03 = _newest_report("K03")[0].parent
+    if not (MNT / "data" / "prepare_summary.json").is_file() or \
+            json.loads((MNT / "data" / "prepare_summary.json").read_text(encoding="utf-8")).get("verdict") != "PASS":
+        raise RuntimeError("prepare_summary.json is missing or not PASS: run prepare first")
+    sets = [f"data_root={data}", f"train_list={folds / 'fold_T.txt'}", f"val_list={folds / 'fold_A.txt'}",
+            f"dataset_lock={folds / 'dataset_lock.json'}", f"access_policy={folds / 'access_policy_frozen.json'}"]
+    model = yaml.safe_load((CODE / config).read_text(encoding="utf-8"))["model"]
+    wf = next(k03.rglob("weights_fetch.json"))
+    for r in json.loads(wf.read_text(encoding="utf-8"))["files"]:
+        if r["model"] == model:
+            sets.append(f"encoder_weights={wf.parent / Path(r['path']).name}")
     stop = threading.Event()
     threading.Thread(target=_committer, args=(stop,), daemon=True).start()
     try:
         rc = _run(["python", "-m", "dmgcd.v2.train", "--config", str(CODE / config), "--run-dir", str(run_dir), "--resume", "auto",
-                   "--time-budget-h", f"{budget_h:.4f}", "--num-workers", "6"], run_dir / f"console_{int(time.time())}.txt")
+                   "--time-budget-h", f"{budget_h:.4f}", "--num-workers", "6", "--access-log", str(run_dir / "access_log.jsonl"),
+                   *[x for kv in sets for x in ("--set", kv)]], run_dir / f"console_{int(time.time())}.txt")
     finally:
         stop.set()
         vol.commit()
-    return {"exit_code": rc, "used_h_before": round(used_h, 4), "session_budget_h": round(budget_h, 4), "files": _light_files(run_dir)}
+    return {"exit_code": rc, "used_h_before": round(used_h, 4), "session_budget_h": round(budget_h, 4), "code_commit": COMMIT,
+            "container_wall_s": round(time.time() - t_start, 1), "finished_unix": time.time(), "files": _light_files(run_dir)}
 
 
 @app.function(volumes={str(MNT): vol}, timeout=600, retries=0)

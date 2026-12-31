@@ -1,0 +1,30 @@
+# FROZEN by plan_steps_v2.py from X00 (report sha256 fd8ad46cf43c180e..., approved by Antek (decision card 2026-12-31 18:02 UTC: Tak, X01-X03)); equal-compute regime A3: G = 0.9482 h training on the X00 hardware.
+experiment_id: X02-M1
+model: dual_r34_unet
+sources:
+- bright:@rcore
+- bright_benchmark_code
+- timm_imagenet_weights
+encoder_weights_sha256: 2173373dac813fc5ff4b16f7403b6f7b53b8401e4aa1019bef824f333fbaf583
+grad_checkpoint: false
+micro_batch: 16
+track: research
+allow_restricted_training: false
+crop: 640
+global_batch: 16
+lr: 0.0001
+lr_schedule: constant
+weight_decay: 0.005
+lovasz_weight: 0.75
+clip_grad_norm: 0.0
+ckpt_every_min: 15.0
+seed: 1
+sync_bn: true
+keep_best_val: false
+val_split_name: fold_A
+phase: campaign1
+min_components: 50
+max_steps: 7272
+eval_every_steps: 1818
+dataset_lock_sha256: e28c26d0b4460ff2b8e1841c2dc6c56dc62998372bf02c4fbaea3d6567a754ef
+access_policy_sha256: 2aec286131971b5e96e134b7eeb4e4e7f519706de88f7815347c66343bc7b24a

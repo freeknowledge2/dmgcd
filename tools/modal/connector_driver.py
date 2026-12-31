@@ -33,11 +33,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 VOLUME = "dmgcd-v2"
-CAT_NAMES = ("stage_report.json", "stage_log.txt", "x00_summary.json", "gpu_util.csv", "budget_log.jsonl", "prepare_summary.json",
+CAT_NAMES = ("run_manifest.json", "provenance.json", "stage_report.json", "stage_log.txt", "x00_summary.json", "gpu_util.csv", "budget_log.jsonl", "prepare_summary.json",
              "plan.txt", "extract.txt", "weights.txt", "report.json", "train_summary.json", "final_eval.json")
 CAT_MAX_BYTES = 2_000_000
 LEDGER_PATH, CALLS_PATH = "ledger/modal_spend.json", "ledger/calls.json"
-RATES = {"prepare": (None, 4.0, 16.0), "x00": ("A100-40GB", 8.0, 32.0)}  # gpu, cpu cores, memory GiB (as app_v2.py)
+RATES = {"prepare": (None, 4.0, 16.0), "x00": ("A100-40GB", 8.0, 32.0), "train": ("A100-40GB", 8.0, 32.0)}  # gpu, cpu cores, memory GiB (as app_v2.py)
 
 
 def dockerfile(repo: Path = REPO) -> str:
@@ -142,7 +142,7 @@ def _ledger(vol):  # noqa: ANN001, ANN202
     return Ledger(_pull(vol, LEDGER_PATH, d / "modal_spend.json")), _pull(vol, CALLS_PATH, d / "calls.json")
 
 
-def spawn(what: str, minutes: int) -> dict:
+def spawn(what: str, minutes: int, config: str = "", run_name: str = "", run_cap_minutes: int = 0) -> dict:
     """Start ``prepare_remote`` or ``x00_remote`` in a detached ephemeral app; never waits for it."""
     if not os.environ.get("DMGCD_MODAL_IMAGE_ID"):
         raise SystemExit("set DMGCD_MODAL_IMAGE_ID (from modal-image-build of the dockerfile command)")
@@ -156,19 +156,26 @@ def spawn(what: str, minutes: int) -> dict:
     elif what == "x00":
         timeout = (minutes + 5) * 60
         fn, args = app_v2.x00_remote.with_options(timeout=timeout), (minutes * 60 - app_v2.REPORT_RESERVE_S,)
+    elif what == "train":
+        if not (config.startswith("configs/v2/campaign1/frozen/") and run_name):
+            raise SystemExit("spawn train needs --config configs/v2/campaign1/frozen/<X0?>.yaml and --run-name")
+        timeout = (minutes + 5) * 60
+        cap_h = (run_cap_minutes or minutes) / 60.0
+        fn = app_v2.train_remote.with_options(timeout=timeout)
+        args = (config, run_name, (minutes * 60 - app_v2.REPORT_RESERVE_S) / 3600.0, cap_h)
     else:
-        raise SystemExit(f"spawn {what!r}: expected prepare or x00")
+        raise SystemExit(f"spawn {what!r}: expected prepare, x00 or train")
     vol = _vol()
     led, calls_path = _ledger(vol)
     gpu, cpu, mem = RATES[what]
-    entry = led.reserve(what, gpu=gpu, cpu_cores=cpu, mem_gib=mem, timeout_s=timeout)  # refuses over the 25 USD cap
+    entry = led.reserve(f"{what}:{run_name}" if run_name else what, gpu=gpu, cpu_cores=cpu, mem_gib=mem, timeout_s=timeout)  # refuses over the 25 USD cap
     _push(vol, led.path, LEDGER_PATH)
     calls = json.loads(calls_path.read_text(encoding="utf-8")) if calls_path.is_file() else {}
     t = time.time()
     # On an error here the reservation stays open (worst case booked): a call may have started before the error.
     with app_v2.app.run(detach=True):
         fc = fn.spawn(*args)
-    calls[fc.object_id] = {"entry_id": entry["id"], "what": what, "spawned_unix": t, "timeout_s": timeout}
+    calls[fc.object_id] = {"entry_id": entry["id"], "what": what, "run_name": run_name, "config": config, "spawned_unix": t, "timeout_s": timeout}
     calls_path.write_text(json.dumps(calls, indent=1), encoding="utf-8")
     _push(vol, calls_path, CALLS_PATH)
     return {"call_id": fc.object_id, "what": what, "timeout_s": timeout, "spawned_unix": t,
@@ -235,8 +242,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("stage-code")
     p.add_argument("--commit", required=True)
     p = sub.add_parser("spawn")
-    p.add_argument("what", choices=("prepare", "x00"))
+    p.add_argument("what", choices=("prepare", "x00", "train"))
     p.add_argument("--minutes", type=int, default=40)
+    p.add_argument("--config", default="")
+    p.add_argument("--run-name", default="")
+    p.add_argument("--run-cap-minutes", type=int, default=0)
     p = sub.add_parser("poll")
     p.add_argument("call_id")
     p = sub.add_parser("settle")
@@ -250,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         print(cat(a.path))
     else:
         out = {"stage-code": lambda: stage_code(a.commit), "stage-inputs": stage_inputs,
-               "spawn": lambda: spawn(a.what, a.minutes), "poll": lambda: poll(a.call_id),
+               "spawn": lambda: spawn(a.what, a.minutes, a.config, a.run_name, a.run_cap_minutes), "poll": lambda: poll(a.call_id),
                "settle": lambda: settle(a.call_id)}[a.cmd]()
         print(json.dumps(out, indent=1, default=str))
     return 0
